@@ -126,6 +126,11 @@ export function setupEdit(chip = intent.buffalo.microchip) {
   );
   let childReferences = 0;
   const db = {
+    certificate: {
+      findUnique: jest.fn(
+        async (_args: unknown): Promise<{ no: number } | null> => null,
+      ),
+    },
     pedigree: {
       findUnique,
       count: jest.fn(async (q: { where: { OR?: unknown } }) =>
@@ -138,7 +143,10 @@ export function setupEdit(chip = intent.buffalo.microchip) {
         },
       ),
     },
-    $executeRaw: jest.fn(),
+    $executeRaw: jest.fn<
+      Promise<number>,
+      [TemplateStringsArray, ...unknown[]]
+    >(),
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
   };
@@ -505,6 +513,53 @@ test("permission and wrong identity are blocked before any step; stale record be
   c.aliases.set(c.row.microchip, 999n);
   await expect(c.start({ name: "new" })).rejects.toThrow("IDENTITY_CONFLICT");
 });
+test("moves only the certificate key with a chip edit, once across publication retries", async () => {
+  const c = setupEdit();
+  const original = c.row.microchip;
+  const target = "999000000004008";
+  const op = await c.start({ microchip: target });
+  const steps = await c.finish(op);
+  const fetch = jest.spyOn(globalThis, "fetch").mockImplementation(c.fetcher);
+  try {
+    await c.workflow.project(op, steps);
+    await c.workflow.project(op, steps);
+    const writes = c.db.$executeRaw.mock.calls.filter(([sql]) =>
+      String(sql).includes('UPDATE public."Certificate"'),
+    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.slice(1)).toEqual([target, original]);
+    expect(String(writes[0]?.[0])).not.toContain("updatedAt");
+    expect(c.row.microchip).toBe(target);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("rejects an occupied certificate key before signing, even without a pedigree", async () => {
+  const c = setupEdit();
+  c.db.certificate.findUnique.mockResolvedValue({ no: 17 });
+  await expect(c.start({ microchip: "999000000004008" })).rejects.toThrow(
+    "MICROCHIP_CERTIFICATE_CONFLICT",
+  );
+  expect(c.db.pedigree.update).not.toHaveBeenCalled();
+});
+
+test("rechecks the certificate destination inside the publication transaction", async () => {
+  const c = setupEdit();
+  const op = await c.start({ microchip: "999000000004008" });
+  const steps = await c.finish(op);
+  c.db.certificate.findUnique.mockResolvedValue({ no: 17 });
+  const fetch = jest.spyOn(globalThis, "fetch").mockImplementation(c.fetcher);
+  try {
+    await expect(c.workflow.project(op, steps)).rejects.toThrow(
+      "MICROCHIP_CERTIFICATE_CONFLICT",
+    );
+    expect(c.db.pedigree.update).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test("reassigns a retired alias while preserving the previous token's current chip", async () => {
   const c = setupEdit();
   const target = "999000000004002";
