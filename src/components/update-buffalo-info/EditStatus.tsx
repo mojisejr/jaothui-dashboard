@@ -479,7 +479,9 @@ export function EditProof(props: Props) {
     p?.readback &&
       `readback: ${p.readback.asset} ${p.readback.problem} ${p.readback.source}`,
     p?.fileRetry && `ตรวจไฟล์: ${p.fileRetry.attempts} รอบ`,
-    p?.unknownRetry && `ตรวจธุรกรรม: ${p.unknownRetry.attempts} รอบ`,
+    p?.unknownRetry && `รอบตรวจซ้ำอัตโนมัติ: ${p.unknownRetry.attempts}`,
+    p?.unknownRetry?.deadlineAt &&
+      `reconcileDeadline: ${p.unknownRetry.deadlineAt}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -635,7 +637,7 @@ export function EditProof(props: Props) {
             ))}
           </ul>
         )}
-        {working && nextCheck && (
+        {working && nextCheck && Date.parse(nextCheck) > now && (
           <p className="text-sm text-base-content/75">
             กำหนดตรวจครั้งถัดไป {localTime(nextCheck)} น.
           </p>

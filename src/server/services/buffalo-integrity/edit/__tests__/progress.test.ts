@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { editRetry, editTiming, type JournalEvent } from "../progress";
+import { journalRetry } from "../../operations/retry";
 import { OperationEngine } from "../../operations/engine";
 import {
   domain,
@@ -122,6 +123,41 @@ test("pending hash ages into bounded observation; signing the next transaction g
   ];
   expect(editRetry(next, "autoReconcile", 201000)).toBeNull();
 });
+test("an edit returning after the entire observation window gets one overdue check for the same pending signature", () => {
+  const history = [
+    row("SIGNED_BEFORE_BROADCAST", 1000, { step_id: "batch" }),
+    row("STEP_PENDING", 14000, { step_id: "batch" }),
+    row("CHAIN_PENDING", 15000),
+  ];
+  const late = 600000;
+  const retry = editRetry(history, "autoReconcile", late);
+  expect(retry).toMatchObject({ attempts: 0, exhausted: false });
+  expect(Date.parse(retry!.nextAt!)).toBeLessThanOrEqual(late);
+  expect(editRetry(history, "autoReconcile", late * 2)).toEqual(retry);
+  expect(
+    journalRetry(history, "autoReconcile", late, "CREATE")?.exhausted,
+  ).toBe(true);
+  expect(
+    editRetry([history[0]!, history[2]!], "autoReconcile", late)?.exhausted,
+  ).toBe(true);
+  expect(
+    editRetry(
+      [...history, row("BROADCAST_UNKNOWN", 16000)],
+      "autoReconcile",
+      late,
+    )?.exhausted,
+  ).toBe(true);
+  const charged = [
+    ...history,
+    row("EDIT_RECONCILE_ATTEMPT", late),
+    row("CHAIN_PENDING", late + 1),
+  ];
+  expect(editRetry(charged, "autoReconcile", late * 2)).toMatchObject({
+    attempts: 1,
+    exhausted: true,
+    nextAt: null,
+  });
+});
 async function recoveryFixture() {
   const mem = memoryRepository(),
     chain = fakeChain();
@@ -166,6 +202,28 @@ async function recoveryFixture() {
   const publication = async (_op: Operation) => "autoPublication" as const;
   return { mem, chain, engine, op, rec, step, publication };
 }
+test("reconciling a mined pending edit confirms only that receipt", async () => {
+  const c = await recoveryFixture();
+  Object.assign(c.rec, { state: "CHAIN_PENDING", reason: null });
+  Object.assign(c.step, { state: "PENDING", receipt: null });
+  await c.engine.advance(
+    c.op.id,
+    c.op.owner,
+    "resume",
+    undefined,
+    async () => "autoReconcile",
+  );
+  expect(c.rec.state).toBe("CHAIN_STEPS");
+  expect(c.step.state).toBe("CONFIRMED");
+  expect(c.chain.verifyEffects).toHaveBeenCalledTimes(1);
+  for (const fn of [
+    c.chain.sign,
+    c.chain.broadcast,
+    c.chain.nextStep,
+    c.chain.project,
+  ])
+    expect(fn).not.toHaveBeenCalled();
+});
 test("two tabs retry the confirmed operation once, temporary file failure later succeeds without signing", async () => {
   const c = await recoveryFixture();
   c.chain.project.mockRejectedValueOnce(

@@ -100,6 +100,53 @@ test("no files or transaction URLs leak into the operator report, copy failure p
   expect(report.value).not.toContain("files.invalid");
   expect(report.value).not.toContain("secret");
 });
+test("a late check shows the existing transaction in progress without an outdated appointment", () => {
+  view(
+    job({
+      state: "CHAIN_PENDING",
+      canCancel: false,
+      steps: [{ kind: "batch", state: "PENDING", hash: "hash-batch" }],
+      progress: {
+        ...base.progress,
+        unknownRetry: {
+          attempts: 0,
+          exhausted: false,
+          nextAt: "2026-11-10T05:01:11.000Z",
+          deadlineAt: "2026-11-10T05:06:11.000Z",
+        },
+      },
+    }),
+  );
+  expect(screen.getByText("กำลังตรวจผลธุรกรรมเดิม")).toBeVisible();
+  expect(screen.queryByText(/กำหนดตรวจครั้งถัดไป/)).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+test("support can distinguish extra reconciliation attempts from all chain reads", async () => {
+  view(
+    job({
+      state: "CHAIN_PENDING",
+      canCancel: false,
+      steps: [{ kind: "batch", state: "PENDING", hash: "hash-batch" }],
+      progress: {
+        ...base.progress,
+        unknownRetry: {
+          attempts: 1,
+          exhausted: true,
+          nextAt: null,
+          deadlineAt: checkedAt,
+        },
+      },
+    }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "คัดลอกข้อมูลส่งผู้ดูแล" }),
+  );
+  const report = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    name: "ข้อมูลส่งผู้ดูแล",
+  });
+  expect(report.value).toContain("รอบตรวจซ้ำอัตโนมัติ: 1");
+  expect(report.value).toContain("reconcileDeadline: " + checkedAt);
+});
 test("automatic file retries show measured server times and no manual action", () => {
   view(
     job({
@@ -112,8 +159,8 @@ test("automatic file retries show measured server times and no manual action", (
         fileRetry: {
           attempts: 1,
           exhausted: false,
-          nextAt: checkedAt,
-          deadlineAt: checkedAt,
+          nextAt: new Date(Date.now() + 15000).toISOString(),
+          deadlineAt: new Date(Date.now() + 60000).toISOString(),
         },
         readback: {
           asset: "metadata",

@@ -78,8 +78,25 @@ export function journalRetry(
   }
   const last = latestAttempt?.created_at.getTime() ?? anchor;
   const next = last + (delays[attempts.length] ?? 0);
+  // A tab can be absent for the entire window after a successful broadcast.
+  // Keep the first observation due for that signed edit. The operation lease
+  // records the attempt before reading the receipt, so reloads cannot renew it.
+  const missedFirstCheck =
+    scope === "EDIT" &&
+    mode === "autoReconcile" &&
+    !first &&
+    !latestAttempt &&
+    now >= deadline &&
+    !!segment[0]?.step_id &&
+    segment.at(-1)?.kind === "CHAIN_PENDING" &&
+    segment.some(
+      (row) =>
+        row.kind === "STEP_PENDING" && row.step_id === segment[0]?.step_id,
+    );
   const exhausted =
-    attempts.length >= delays.length || next >= deadline || now >= deadline;
+    attempts.length >= delays.length ||
+    next >= deadline ||
+    (now >= deadline && !missedFirstCheck);
   return {
     attempts: attempts.length,
     exhausted,
