@@ -362,6 +362,43 @@ export default function DurableEdit({
       setBusy(false);
     }
   }
+  async function advanceEdit(current: Job, requested?: RetryMode) {
+    try {
+      return await advance.mutateAsync({
+        id: current.id,
+        version: current.version,
+        ...(requested ? { mode: requested } : {}),
+      });
+    } catch (cause) {
+      if (feedbackFor(cause).code !== "CLIENT_RESPONSE_UNAVAILABLE")
+        throw cause;
+      // The gateway can time out after the server saved the signed step.
+      // Read once. Never replay this mutation or trust a different operation.
+      const saved = await apiView(current.id);
+      if (
+        saved.id !== current.id ||
+        saved.actualToken !== current.actualToken ||
+        saved.microchip !== current.microchip ||
+        saved.version <= current.version
+      )
+        throw cause;
+      if (saved.state === "COMPLETED") return saved;
+      const last = saved.steps.at(-1);
+      if (!last?.hash) throw cause;
+      if (
+        (saved.state === "CHAIN_PENDING" &&
+          last.state === "PENDING" &&
+          !current.steps.some((step) => step.hash === last.hash)) ||
+        (saved.state === "CHAIN_STEPS" &&
+          last.state === "CONFIRMED" &&
+          !current.steps.some(
+            (step) => step.hash === last.hash && step.state === "CONFIRMED",
+          ))
+      )
+        return saved;
+      throw cause;
+    }
+  }
   async function resume(automatic = false) {
     if (
       !job ||
@@ -382,13 +419,7 @@ export default function DurableEdit({
         setJob(latest);
         return;
       }
-      setJob(
-        await advance.mutateAsync({
-          id: latest.id,
-          version: latest.version,
-          ...(mode ? { mode } : {}),
-        }),
-      );
+      setJob(await advanceEdit(latest, mode ?? undefined));
     });
   }
   useOperationContinuation({
@@ -587,10 +618,7 @@ export default function DurableEdit({
       setField(null);
       next = await prepare.mutateAsync({ id: next.id, version: next.version });
       setJob(next);
-      if (next.state === "READY")
-        setJob(
-          await advance.mutateAsync({ id: next.id, version: next.version }),
-        );
+      if (next.state === "READY") setJob(await advanceEdit(next));
     });
   }
   const utils = api.useUtils();

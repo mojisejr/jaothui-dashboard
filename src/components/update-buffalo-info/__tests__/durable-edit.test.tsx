@@ -134,6 +134,59 @@ beforeEach(() => {
   mockFetchDetails.mockResolvedValue(detail);
   mockRefetch.mockResolvedValue({ data: [] });
 });
+test.each(["pending", "stale", "other", "unsigned", "unauthorized"])(
+  "a lost advance response only follows a newer signed step of this edit (%s)",
+  async (scenario) => {
+    jest.useFakeTimers();
+    try {
+      const ready = { ...baseJob, state: "READY", version: 2, steps: [] };
+      mockJobs = [ready];
+      mockView = ready;
+      mockAdvance
+        .mockReset()
+        .mockRejectedValueOnce(
+          scenario === "unauthorized"
+            ? { data: { code: "UNAUTHORIZED" } }
+            : Error("504"),
+        )
+        .mockImplementation(() => new Promise(() => undefined));
+      mockViewFetch.mockResolvedValueOnce({
+        ...ready,
+        state: "CHAIN_PENDING",
+        id: scenario === "other" ? "another-operation" : ready.id,
+        version: scenario === "stale" ? 2 : 4,
+        steps: [
+          {
+            kind: "batch",
+            state: "PENDING",
+            hash: scenario === "unsigned" ? null : "0xbatch",
+          },
+        ],
+      });
+      render(<DurableEdit />);
+      await act(async () => {
+        jest.advanceTimersByTime(1600);
+      });
+      expect(mockViewFetch).toHaveBeenCalledTimes(
+        scenario === "unauthorized" ? 0 : 1,
+      );
+      await act(async () => {
+        jest.advanceTimersByTime(1600);
+      });
+      expect(mockAdvance).toHaveBeenCalledTimes(scenario === "pending" ? 2 : 1);
+      if (scenario === "pending")
+        expect(mockAdvance).toHaveBeenLastCalledWith({
+          id: ready.id,
+          version: 4,
+        });
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockPrepare).not.toHaveBeenCalled();
+    } finally {
+      mockAdvance.mockReset();
+      jest.useRealTimers();
+    }
+  },
+);
 test("fresh polling snapshots cannot indefinitely postpone a READY edit", async () => {
   jest.useFakeTimers();
   try {
