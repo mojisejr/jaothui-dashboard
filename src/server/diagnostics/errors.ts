@@ -152,6 +152,13 @@ register(
     outcome: "not_started",
   },
 );
+register(["MICROCHIP_CERTIFICATE_CONFLICT"], {
+  stage: "identity",
+  reason:
+    "ไมโครชิปใหม่มีใบรับรองหรือคำขอใบรับรองอยู่แล้ว กรุณาแจ้งผู้ดูแลให้ตรวจสอบเจ้าของใบก่อนเปลี่ยนเลข",
+  nextAction: "contact_support",
+  outcome: "unknown",
+});
 register(["MICROCHIP_ALREADY_BOUND"], {
   stage: "identity",
   reason:

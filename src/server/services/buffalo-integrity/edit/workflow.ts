@@ -303,12 +303,24 @@ export class BuffaloEditWorkflow {
     if (!(await this.read("hasRole", [role, this.chain.sender], false, block)))
       throw new IntegrityError("MANAGER_ADMIN_PERMISSION_REQUIRED");
   }
+  private async checkCertificateDestination(
+    db: Pick<Prisma.TransactionClient, "certificate">,
+    chip: string,
+  ) {
+    // Include pending certificates. A retired chip may still hold a legacy document.
+    const occupied = await db.certificate.findUnique({
+      where: { microchip: chip },
+      select: { no: true },
+    });
+    if (occupied) throw new IntegrityError("MICROCHIP_CERTIFICATE_CONFLICT");
+  }
   private async available(chip: string, row: Pedigree, block?: bigint) {
     if (chip === row.microchip) return;
     const registered = await this.db.pedigree.findUnique({
       where: { microchip: chip },
     });
     if (registered) throw new BoundMicrochipError(chip, registered.tokenId);
+    await this.checkCertificateDestination(this.db, chip);
     const mapped = await this.read("microchipToTokenId", [chip], false, block);
     if (mapped !== 0n) {
       if (typeof mapped !== "bigint" || mapped === row.tokenId)
@@ -1080,6 +1092,14 @@ export class BuffaloEditWorkflow {
           });
           if (!current || revisionOf(current) !== c.dbRevision)
             throw new IntegrityError("STALE_EDIT_RECORD");
+          if (patch.microchip && patch.microchip !== current.microchip) {
+            await this.checkCertificateDestination(tx, patch.microchip);
+            // Certificate has no FK to Pedigree. Move its key atomically without
+            // Prisma @updatedAt changing the issue year. Approvers cascade on update.
+            await tx.$executeRaw`UPDATE public."Certificate"
+              SET microchip = ${patch.microchip}
+              WHERE microchip = ${current.microchip}`;
+          }
           await tx.pedigree.update({
             where: { microchip: edit(op).microchip },
             data,

@@ -78,6 +78,17 @@ export const createCertificateBypass = async (
 
     // 5. Create or Update Certificate and Connect Approvers (Transaction)
     return await db.$transaction(async (tx) => {
+      // Serialize with the editor's FOR UPDATE. A chip can move or be reassigned
+      // between the initial lookup and this transaction.
+      const [locked] = await tx.$queryRaw<{ tokenId: bigint }[]>`
+        SELECT "tokenId" FROM public."Pedigree" WHERE microchip = ${microchip} FOR KEY SHARE
+      `;
+      if (!locked || locked.tokenId !== pedigree.tokenId) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "ข้อมูลไมโครชิปเปลี่ยนแล้ว กรุณาค้นหาควายอีกครั้งก่อนออกใบรับรอง",
+        });
+      }
       let cert;
       if (existingCert) {
         cert = await tx.certificate.update({
