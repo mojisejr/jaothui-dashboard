@@ -88,6 +88,21 @@ function describe(p: Props): Display {
       text: "คำขอเดิมยังอยู่ ให้ผู้ดูแลตรวจความพร้อมของระบบก่อนทำต่อ",
       action: "copy",
     };
+  if (
+    job.canRetryMint &&
+    (!feedback || feedback.code === "GAS_BUDGET_EXCEEDED")
+  )
+    return p.busy
+      ? {
+          title: "กำลังตรวจค่าธรรมเนียม",
+          text: "ระบบจะสร้าง NFT เมื่อค่าธรรมเนียมอยู่ในวงเงิน",
+          working: true,
+        }
+      : {
+          title: "ยังไม่ได้สร้าง NFT",
+          text: "ค่าธรรมเนียมที่ประเมินไว้เกินวงเงิน ระบบยังไม่ได้ส่งธุรกรรม กดเพื่อตรวจใหม่และสร้างจากรายการเดิม หากยังเกินให้รอแล้วลองอีกครั้ง",
+          action: "mint",
+        };
   if (p.automationStopped)
     return {
       title: "ระบบหยุดตรวจอัตโนมัติแล้ว",
@@ -501,7 +516,9 @@ export function CreateProgress(p: Props) {
           >
             {display.action === "read"
               ? p.retryLabel
-              : buttonLabels[display.action]}
+              : job.canRetryMint && display.action === "mint"
+                ? "ตรวจค่าธรรมเนียมและสร้าง NFT"
+                : buttonLabels[display.action]}
           </button>
         )
       )}
@@ -516,7 +533,8 @@ export function CreateProgress(p: Props) {
       <details className="border-t border-base-content/15 pt-2 text-sm text-base-content/75">
         <summary className="cursor-pointer py-2">รายละเอียดรายการ</summary>
         <p className="break-all">
-          เลขรายการ {job.id} · {createStatus(job.state)}
+          เลขรายการ {job.id} ·{" "}
+          {job.canRetryMint ? "รอตรวจค่าธรรมเนียม" : createStatus(job.state)}
         </p>
         {job.environment === "local-fork" && <p>สภาพแวดล้อมทดสอบ local fork</p>}
         <ul>

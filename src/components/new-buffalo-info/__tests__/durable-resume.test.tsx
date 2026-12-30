@@ -455,3 +455,30 @@ test("completed → fresh → inventory failure → read retry preserves fields 
   expect(mockCreate).not.toHaveBeenCalled();
   expect(mockAdvance).not.toHaveBeenCalled();
 });
+
+test("gas stopped mint offers a single explicit retry on the original record", async () => {
+  const stopped = {
+    ...job,
+    state: "NEEDS_REVIEW",
+    actualToken: null,
+    canRetryMint: true,
+    reason: "GAS_BUDGET_EXCEEDED",
+    steps: [{ kind: "mint", state: "RESERVED", hash: null, receipt: null }],
+  };
+  mockList = { data: [stopped], isPending: false };
+  mockAdvance.mockImplementation(() => new Promise(() => undefined));
+  render(<DurableCreate />);
+  const btn = await screen.findByRole("button", {
+    name: "ตรวจค่าธรรมเนียมและสร้าง NFT",
+  });
+  expect(mockAdvance).not.toHaveBeenCalled();
+  fireEvent.click(btn);
+  fireEvent.click(btn);
+  expect(mockAdvance).toHaveBeenCalledTimes(1);
+  expect(mockAdvance).toHaveBeenCalledWith({
+    id: job.id,
+    version: job.version,
+    action: "mint",
+  });
+  expect(mockCreate).not.toHaveBeenCalled();
+});
