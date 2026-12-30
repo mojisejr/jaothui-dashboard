@@ -10,6 +10,7 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { gasLimit } from "./gas-budget";
 import { bitkub_mainnet } from "~/server/blockchain/chain";
 import { abi as managerAbi } from "~/server/blockchain/metadata-maneger/abi";
 import { abi as nftAbi } from "~/server/blockchain/nft/abi";
@@ -247,10 +248,22 @@ function configuredChainPorts(
         value: BigInt(step.expected.value),
       };
       const estimate = await publicClient.estimateGas(call);
-      const gas = (estimate * 125n) / 100n;
       const gasPrice = await publicClient.getGasPrice();
-      if (gas * gasPrice > BigInt(config.maxFeeWei))
-        throw new IntegrityError("GAS_BUDGET_EXCEEDED");
+      const configured = BigInt(config.maxFeeWei);
+      const approved = BigInt(operation.plan.maxFeeWei);
+      const gas = gasLimit(
+        estimate,
+        gasPrice,
+        configured < approved ? configured : approved,
+        operation.intent.kind === "create" && step.kind === "mint",
+      );
+      if (gas < (estimate * 125n) / 100n) {
+        try {
+          await publicClient.call({ ...call, gas, gasPrice });
+        } catch {
+          throw new IntegrityError("GAS_BUDGET_EXCEEDED");
+        }
+      }
       const bytes = await wallet.signTransaction({
         ...call,
         nonce,

@@ -29,7 +29,8 @@ const empty: DraftInput = {
   detail: "",
 };
 function continuation(job: Job | undefined) {
-  if (!job || job.reason === "INTEGRITY_WRITES_PAUSED") return;
+  if (!job || job.canRetryMint || job.reason === "INTEGRITY_WRITES_PAUSED")
+    return;
   if (
     job.state === "RECOVERY_REQUIRED" &&
     job.reason === "PUBLIC_ASSET_READBACK_PENDING"
@@ -231,7 +232,11 @@ export function useCreateController() {
   async function action(action: "mint" | "metadata" | "resume") {
     if (!job || !!view.error || !!list.error || authLost) return;
     // Explicit gestures can only advance the corresponding unclaimed gate.
-    if (action === "mint" && (job.state !== "READY" || job.steps.length))
+    if (
+      action === "mint" &&
+      !job.canRetryMint &&
+      (job.state !== "READY" || job.steps.length)
+    )
       return;
     if (
       action === "metadata" &&

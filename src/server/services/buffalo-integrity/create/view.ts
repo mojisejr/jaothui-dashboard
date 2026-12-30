@@ -21,6 +21,17 @@ export function createView(
   const evidence = op.state === "DRAFT" ? op.result : null;
   return {
     ...status,
+    canRetryMint:
+      status.state === "NEEDS_REVIEW" &&
+      status.reason === "GAS_BUDGET_EXCEEDED" &&
+      status.canCancel &&
+      !status.actualToken &&
+      !!op.plan &&
+      status.steps.length === 1 &&
+      status.steps[0]?.kind === "mint" &&
+      status.steps[0].state === "RESERVED" &&
+      !status.steps[0].hash &&
+      !status.steps[0].receipt,
     progress,
     steps: status.steps.map((step) => ({
       ...step,

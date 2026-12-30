@@ -431,7 +431,9 @@ export default function DurableCreate() {
             {list.data.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.input.name} · {item.microchip} ·{" "}
-                {createStatus(item.state)}
+                {item.canRetryMint
+                  ? "รอตรวจค่าธรรมเนียม"
+                  : createStatus(item.state)}
               </option>
             ))}
           </select>

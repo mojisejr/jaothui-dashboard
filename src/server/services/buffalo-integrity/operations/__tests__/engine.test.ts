@@ -482,3 +482,51 @@ test("planned drain before signing releases unsigned reservation and unpauses th
   expect((await c.engine.advance(c.id, c.owner, "mint")).id).toBe(c.id);
   expect(c.chain.broadcast).toHaveBeenCalledTimes(1);
 });
+
+async function gasStoppedMint() {
+  const c = await setup();
+  c.chain.sign.mockRejectedValueOnce(new IntegrityError("GAS_BUDGET_EXCEEDED"));
+  const release = jest.spyOn(c.repo, "releaseWallet");
+  const state = await c.engine.advance(c.id, c.owner, "mint");
+  expect(state.state).toBe("NEEDS_REVIEW");
+  expect(state.reason).toBe("GAS_BUDGET_EXCEEDED");
+  expect(c.chain.broadcast).not.toHaveBeenCalled();
+  return { ...c, release, version: state.version };
+}
+test("fee rejection frees the wallet and only an explicit retry of this revision may sign the same mint", async () => {
+  const c = await gasStoppedMint();
+  expect(c.release).toHaveBeenCalledTimes(1);
+  const step = c.allSteps.get(c.id)![0]!;
+  await c.engine.advance(c.id, c.owner, "resume", c.version);
+  await c.engine.advance(c.id, c.owner, "mint");
+  expect(c.chain.sign).toHaveBeenCalledTimes(1);
+  await expect(
+    c.engine.advance(c.id, c.owner, "mint", c.version - 1),
+  ).rejects.toThrow("STALE_OPERATION_REVISION");
+  await c.engine.advance(c.id, c.owner, "mint", c.version);
+  expect(c.allSteps.get(c.id)).toHaveLength(1);
+  expect(c.allSteps.get(c.id)![0]!.id).toBe(step.id);
+  expect(c.chain.broadcast).toHaveBeenCalledTimes(1);
+  await c.engine.advance(c.id, c.owner, "resume");
+  expect(c.rows.get(c.id)?.state).toBe("AWAITING_METADATA_ACTION");
+  expect(c.chain.sign).toHaveBeenCalledTimes(2);
+});
+test.each([
+  "nonce",
+  "hash",
+  "signedBytes",
+  "expected",
+  "other reason",
+  "actual token",
+])("no fee retry with %s", async (field) => {
+  const c = await gasStoppedMint();
+  const s = c.allSteps.get(c.id)![0]!;
+  if (field === "expected") s.expected.data = "0xabcd";
+  else if (field === "other reason")
+    c.rows.get(c.id)!.reason = "UNAPPROVED_SIGNER";
+  else if (field === "actual token") c.rows.get(c.id)!.actualToken = "123";
+  else Object.assign(s, { [field]: "0x12" });
+  await c.engine.advance(c.id, c.owner, "mint", c.version);
+  expect(c.chain.sign).toHaveBeenCalledTimes(1);
+  expect(c.chain.broadcast).not.toHaveBeenCalled();
+});
