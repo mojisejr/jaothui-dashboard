@@ -171,7 +171,47 @@ export class OperationEngine {
         throw new IntegrityError("STALE_OPERATION_REVISION");
       if (["DRAFT", "CANCELLED"].includes(initial.state))
         throw new IntegrityError("INVALID_OPERATION_STAGE");
-      if (["COMPLETED", "NEEDS_REVIEW"].includes(initial.state)) return;
+      if (initial.state === "COMPLETED") return;
+      if (initial.state === "NEEDS_REVIEW") {
+        // Only a user-confirmed retry of the same, wholly unsigned create mint.
+        if (
+          initial.reason !== "GAS_BUDGET_EXCEEDED" ||
+          initial.intent.kind !== "create" ||
+          action !== "mint" ||
+          expectedVersion === undefined ||
+          initial.actualToken !== null ||
+          !initial.plan ||
+          isDatabaseRepairPlan(initial.plan)
+        )
+          return;
+        const steps = await this.repository.steps(id);
+        const step = steps[0];
+        if (
+          steps.length !== 1 ||
+          !step ||
+          step.ordinal !== 0 ||
+          step.operationId !== id ||
+          step.kind !== "mint" ||
+          step.state !== "RESERVED" ||
+          step.chainId !== initial.plan.domain.chainId ||
+          step.sender.toLowerCase() !== initial.plan.sender.toLowerCase() ||
+          step.signedBytes !== null ||
+          step.hash !== null ||
+          step.nonce !== null ||
+          step.calldataHash !== null ||
+          step.envelope !== null ||
+          step.receipt !== null ||
+          step.proof !== null
+        )
+          return;
+        assertPlan(initial.plan, initial);
+        const planned = await this.chain.nextStep(initial, []);
+        if (
+          planned?.kind !== "mint" ||
+          payloadHash(planned.call) !== payloadHash(step.expected)
+        )
+          return;
+      }
       if (!initial.plan) throw new IntegrityError("NO_APPROVED_PLAN");
       if (isDatabaseRepairPlan(initial.plan))
         throw new IntegrityError("REPAIR_DATABASE_EXECUTOR_REQUIRED");
@@ -223,6 +263,19 @@ export class OperationEngine {
           )
             return;
           if (error.code === "EXPLICIT_MINT_ACTION_REQUIRED") throw error;
+          if (error.code === "GAS_BUDGET_EXCEEDED") {
+            // A rejected quote never consumes a nonce. Release only the unsigned
+            // step's wallet slot, retaining the operation and chip reservation.
+            for (const step of await this.repository.steps(id)) {
+              if (
+                step.state === "RESERVED" &&
+                !step.signedBytes &&
+                !step.hash &&
+                step.nonce === null
+              )
+                await this.repository.releaseWallet(claim, step);
+            }
+          }
           if (error.code === "INTEGRITY_WRITES_PAUSED") {
             for (const step of await this.repository.steps(id))
               if (!step.signedBytes && step.state === "RESERVED")
