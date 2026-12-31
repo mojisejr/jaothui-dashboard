@@ -252,18 +252,17 @@ export class BuffaloEditWorkflow {
     const token = row.tokenId;
     if ((await this.db.pedigree.count({ where: { tokenId: token } })) !== 1)
       throw new IntegrityError("AMBIGUOUS_DB_TOKEN");
-    const raw = (await this.read(
-      "getMetadata",
-      [token],
-      false,
-      block,
-    )) as RawMetadata;
+    const [raw, mapped, initialized, exists] = await Promise.all([
+      this.read("getMetadata", [token], false, block) as Promise<RawMetadata>,
+      this.read("microchipToTokenId", [row.microchip], false, block),
+      this.read("initialized", [token], false, block),
+      this.read("exists", [token], true, block),
+    ]);
     if (
-      (await this.read("microchipToTokenId", [row.microchip], false, block)) !==
-        token ||
+      mapped !== token ||
       raw.certify.microchip !== row.microchip ||
-      !(await this.read("initialized", [token], false, block)) ||
-      !(await this.read("exists", [token], true, block))
+      !initialized ||
+      !exists
     )
       throw new IntegrityError("IDENTITY_CONFLICT");
     return raw;
@@ -273,16 +272,13 @@ export class BuffaloEditWorkflow {
     raw: RawMetadata,
     block?: bigint,
   ): Promise<Invariants> {
-    const owner = await this.read("ownerOf", [token], true, block),
-      approved = await this.read("getApproved", [token], true, block),
-      approvals = await this.read(
-        "getApprovedByTokenId",
-        [token, false],
-        false,
-        block,
-      ),
-      total = await this.read("totalMetadata", [], false, block),
-      nftRecord = await this.read("tokenIdToUri", [token], true, block);
+    const [owner, approved, approvals, total, nftRecord] = await Promise.all([
+      this.read("ownerOf", [token], true, block),
+      this.read("getApproved", [token], true, block),
+      this.read("getApprovedByTokenId", [token, false], false, block),
+      this.read("totalMetadata", [], false, block),
+      this.read("tokenIdToUri", [token], true, block),
+    ]);
     return {
       owner: serializedValue(owner),
       approved: serializedValue(approved),
@@ -294,12 +290,12 @@ export class BuffaloEditWorkflow {
     };
   }
   private async permission(block?: bigint) {
-    if (
-      String(await this.read("owner", [], true, block)).toLowerCase() !==
-      this.chain.sender.toLowerCase()
-    )
+    const [owner, role] = await Promise.all([
+      this.read("owner", [], true, block),
+      this.read("ADMIN", [], false, block),
+    ]);
+    if (String(owner).toLowerCase() !== this.chain.sender.toLowerCase())
       throw new IntegrityError("NFT_OWNER_PERMISSION_REQUIRED");
-    const role = await this.read("ADMIN", [], false, block);
     if (!(await this.read("hasRole", [role, this.chain.sender], false, block)))
       throw new IntegrityError("MANAGER_ADMIN_PERMISSION_REQUIRED");
   }
@@ -815,12 +811,12 @@ export class BuffaloEditWorkflow {
     if (nft[2] !== recordedNft[2] || nft[3] !== recordedNft[3])
       throw new IntegrityError("NFT_NATIVE_TIMESTAMP_CHANGED");
     const expectedChip = this.expected(op, steps).certify.microchip;
-    if (
-      (await this.read("microchipToTokenId", [expectedChip], false, block)) !==
-        token ||
-      !(await this.read("exists", [token], true, block)) ||
-      !(await this.read("initialized", [token], false, block))
-    )
+    const [mapped, exists, initialized] = await Promise.all([
+      this.read("microchipToTokenId", [expectedChip], false, block),
+      this.read("exists", [token], true, block),
+      this.read("initialized", [token], false, block),
+    ]);
+    if (mapped !== token || !exists || !initialized)
       throw new IntegrityError("IDENTITY_CONFLICT");
     if (
       intent.patch.microchip &&
@@ -1170,7 +1166,7 @@ export class BuffaloEditWorkflow {
     return this.db.$queryRaw<
       JournalEvent[]
     >`SELECT e.kind, e.created_at, e.step_id, s.kind AS step_kind,
-      o.lease_until,
+      o.lease_until, e.detail->>'nextAttemptAt' AS next_attempt_at,
       (e.detail->>'fence' = o.fence::text AND o.lease_until > clock_timestamp()) AS live_attempt,
       CASE WHEN e.kind='EDIT_PREPARE_STOPPED' THEN e.detail->>'code' END as blocked_code,
       CASE WHEN e.kind='EDIT_PREPARE_STOPPED' THEN e.detail->>'requestId' END as request_id,
@@ -1189,7 +1185,12 @@ export class BuffaloEditWorkflow {
       op.state === "RECOVERY_REQUIRED" &&
       op.reason === "PUBLIC_ASSET_READBACK_PENDING";
     const unknown = op.state === "BROADCAST_UNKNOWN";
-    if (!filePending && !unknown && op.state !== "CHAIN_PENDING")
+    if (
+      !filePending &&
+      !unknown &&
+      op.state !== "CHAIN_PENDING" &&
+      op.state !== "SIGNING"
+    )
       return requested ? "wait" : null;
     const mode = filePending ? "autoPublication" : "autoReconcile";
     if (requested && mode !== requested) return "wait";
@@ -1198,7 +1199,8 @@ export class BuffaloEditWorkflow {
     const retry = editRetry(rows, mode, now);
     // A signed pending step only needs receipt observation. The next action
     // revalidates prerequisites before signing or publishing.
-    if (!retry && op.state === "CHAIN_PENDING") return "autoReconcile";
+    if (!retry && (op.state === "CHAIN_PENDING" || op.state === "SIGNING"))
+      return "autoReconcile";
     if (!retry?.nextAt || Date.parse(retry.nextAt) > now) return "wait";
     // Engine holds the fenced operation lease until observation/publication completes.
     await this.drafts.observed(op, retryEvent(mode), { fence: op.fence });
@@ -1290,7 +1292,11 @@ export class BuffaloEditWorkflow {
             ? (rows.filter((e) => e.kind === "RECOVERY_REQUIRED").at(-1)
                 ?.readback ?? null)
             : null,
-        unknownRetry: ["BROADCAST_UNKNOWN", "CHAIN_PENDING"].includes(op.state)
+        unknownRetry: [
+          "BROADCAST_UNKNOWN",
+          "CHAIN_PENDING",
+          "SIGNING",
+        ].includes(op.state)
           ? editRetry(rows, "autoReconcile", now)
           : null,
       },

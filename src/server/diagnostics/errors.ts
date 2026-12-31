@@ -181,6 +181,24 @@ register(
     outcome: "not_started",
   },
 );
+register(["RPC_RATE_LIMITED"], {
+  stage: "chain_transaction",
+  outcome: "pending",
+  nextAction: "resume_existing",
+  reason: "เครือข่ายจำกัดจำนวนคำขอชั่วคราว กรุณารอแล้วทำต่อจากรายการเดิม",
+});
+register(["SIGNED_AWAITING_BROADCAST"], {
+  stage: "chain_transaction",
+  outcome: "pending",
+  nextAction: "resume_existing",
+  reason: "เก็บธุรกรรมเดิมแล้ว กำลังรอส่งครั้งแรก",
+});
+register(["RPC_TIMEOUT", "RPC_UNAVAILABLE", "RPC_INVALID_RESPONSE"], {
+  stage: "chain_read",
+  outcome: "unknown",
+  nextAction: "retry_read",
+  reason: "ยังอ่านผลจากเครือข่ายไม่ได้ ให้ตรวจสถานะรายการเดิมก่อนทำต่อ",
+});
 register(
   [
     "BROADCAST_RESULT_UNKNOWN",
@@ -190,6 +208,8 @@ register(
     "HISTORICAL_STATE_REQUIRED",
     "REQUEST_BUDGET_EXCEEDED",
     "ADAPTER_UNAVAILABLE",
+    "INSUFFICIENT_RECOVERY_BALANCE",
+    "BROADCAST_PREFLIGHT_REQUIRED",
   ],
   {
     stage: "chain_transaction",

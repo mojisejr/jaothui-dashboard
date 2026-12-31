@@ -316,8 +316,9 @@ infra(
       process.env.BUFFALO_INTEGRITY_MODE = "enabled";
       const p = ports(rt.engine),
         send = p.broadcast;
-      p.broadcast = async () => {
-        throw Error("crash after durable signing before broadcast");
+      p.broadcast = async (bytes) => {
+        await send(bytes);
+        throw Error("lost response after dispatch to the local chain");
       };
       const current = await rt.drafts.operations.get(id, sharedAccount());
       await createApi().advance({
@@ -326,11 +327,16 @@ infra(
         action: "mint",
       });
       p.broadcast = send;
+      expect((await rt.drafts.operations.get(id, sharedAccount())).state).toBe(
+        "BROADCAST_UNKNOWN",
+      );
       const signed = (await rt.drafts.operations.steps(id))[0]!;
       expect(signed.signedBytes).not.toBeNull();
       await restart();
       process.env.BUFFALO_INTEGRITY_MODE = "drain";
+      const replay = jest.spyOn(ports(rt.engine), "broadcast");
       const status = await rt.engine.advance(id, sharedAccount(), "resume");
+      expect(replay).not.toHaveBeenCalled();
       expect(status.state).toBe("CHAIN_PENDING");
       await mine();
       // Crash after broadcast, before first effect verification; current reconciliation has no saved proof to rely on.
@@ -464,15 +470,17 @@ infra(
         patch: { color: "Brown" },
       });
       await edit.engine.prepare(op.id, op.owner, op.version);
+      // Crash before the first dispatch marker, while non-delivery is provable.
       const p = ports(edit.engine),
-        send = p.broadcast;
-      p.broadcast = async () => {
+        check = p.beforeBroadcast;
+      p.beforeBroadcast = async () => {
         throw Error("crash before first send");
       };
       await edit.engine.advance(op.id, op.owner, "resume");
-      p.broadcast = send;
+      p.beforeBroadcast = check;
       const before = (await rt.drafts.operations.steps(op.id))[0]!;
       expect(before.hash).not.toBeNull();
+      expect(before.neverSent).toBe(true);
       expect(
         await client
           .getTransactionReceipt({ hash: before.hash as Hex })

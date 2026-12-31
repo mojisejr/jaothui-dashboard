@@ -89,6 +89,7 @@ export function isDatabaseRepairPlan(
 }
 export interface Operation {
   updatedAt?: string;
+  nextAttemptAt?: string | null;
   id: string;
   owner: string;
   intentHash: string;
@@ -138,6 +139,8 @@ export interface StepSpec {
   call: ExpectedCall;
 }
 export interface Step {
+  /** Only the fenced v2 journal can prove that dispatch has not started. */
+  neverSent?: boolean;
   id: string;
   operationId: string;
   ordinal: number;
@@ -207,6 +210,7 @@ export interface ChainPorts {
   sign: (operation: Operation, step: Step, nonce: number) => Promise<Signed>;
   broadcast: (signedBytes: string) => Promise<string>;
   beforeBroadcast?: (operation: Operation, step: Step) => Promise<void>;
+  assertRecoveryFunds?: (operation: Operation, step: Step) => Promise<void>;
   observe: (step: Step) => Promise<Observation>;
   verifyEffects: (
     operation: Operation,
@@ -236,6 +240,11 @@ export interface WalletClaim {
   stepId: string;
   fence: string;
 }
+export type BroadcastPermit =
+  | "first"
+  | "manualMint"
+  | "repair"
+  | { operator: string; version: number };
 export interface Repository {
   create: (
     owner: string,
@@ -270,7 +279,12 @@ export interface Repository {
     step: Step,
     signed: Signed,
   ) => Promise<void>;
-  assertBroadcast: (claim: Claim, step: Step) => Promise<void>;
+  assertBroadcast: (
+    claim: Claim,
+    step: Step,
+    permit?: BroadcastPermit,
+  ) => Promise<void>;
+  recordMissing?: (claim: Claim, step: Step) => Promise<void>;
   markStep: (
     claim: Claim,
     step: Step,

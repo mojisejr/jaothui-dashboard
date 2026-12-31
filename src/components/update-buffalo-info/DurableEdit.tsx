@@ -77,7 +77,8 @@ type RetryMode = "autoPublication" | "autoReconcile";
 function retryMode(job: Job): RetryMode | undefined {
   if (
     job.state === "BROADCAST_UNKNOWN" ||
-    (job.state === "CHAIN_PENDING" && job.progress?.unknownRetry)
+    (["CHAIN_PENDING", "SIGNING"].includes(job.state) &&
+      job.progress?.unknownRetry)
   )
     return "autoReconcile";
   if (
@@ -189,7 +190,7 @@ export default function DurableEdit({
       : mode === "autoPublication"
         ? job?.progress?.fileRetry
         : undefined;
-  const retryDue = retry?.nextAt ?? null;
+  const retryDue = retry?.nextAt ?? job?.nextAttemptAt ?? null;
   // Re-rendering a poll snapshot must not restart a backoff interval.
   const cadence = observationDelay(job, 1500);
   const autoDelay = React.useMemo(
@@ -432,6 +433,7 @@ export default function DurableEdit({
     });
   }
   useOperationContinuation({
+    queued: job?.reason === "WALLET_QUEUE_BUSY",
     id: job?.id,
     state: job?.state,
     version: job?.version,

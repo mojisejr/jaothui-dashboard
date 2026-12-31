@@ -25,6 +25,7 @@ export function createView(
       status.state === "BROADCAST_UNKNOWN" &&
       status.reason === "BROADCAST_RESULT_UNKNOWN" &&
       !!progress?.unknownRetry?.exhausted &&
+      !progress.missingEvidenceInsufficient &&
       !progress.mintRecoveryAttempted &&
       !status.actualToken &&
       status.steps.length === 1 &&

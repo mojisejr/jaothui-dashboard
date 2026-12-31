@@ -159,6 +159,44 @@ const url = process.env.BUFFALO_QUEUE_TEST_DATABASE_URL;
     expect(chain.broadcast).not.toHaveBeenCalled();
   });
 
+  test("durable dispatch marker excludes automatic and repeated operator sends after process loss", async () => {
+    const { op, claim, step } = await reserve(address());
+    const lease = (await repo.wallet(claim, step))!;
+    const signed = await fakeChain().sign(
+      op,
+      step,
+      randomBytes(4).readUInt32BE(),
+    );
+    await repo.journal(claim, lease, step, signed);
+    const first = (await repo.steps(op.id))[0]!;
+    expect(first.neverSent).toBe(true);
+    await repo.assertBroadcast(claim, first);
+    await repo.release(claim);
+    const after = new PostgresOperationRepository(db);
+    const live = (await after.claim(op.id, op.owner, randomUUID()))!;
+    const current = (await after.steps(op.id))[0]!;
+    expect(current.neverSent).toBe(false);
+    await expect(after.assertBroadcast(live, current)).rejects.toThrow(
+      "STALE_BROADCAST_LEASE",
+    );
+    const permit = {
+      operator: "fixture",
+      version: (await after.get(op.id, op.owner)).version,
+    };
+    await expect(after.assertBroadcast(live, current, permit)).rejects.toThrow(
+      "INSUFFICIENT_RECOVERY_EVIDENCE",
+    );
+    for (const age of [160, 120, 80, 10]) {
+      await db.$executeRaw`INSERT INTO buffalo_integrity.event(operation_id,step_id,kind,detail,created_at) VALUES (${op.id}::uuid,${step.id}::uuid,'SIGNED_HASH_MISSING',${JSON.stringify({ hash: signed.hash })}::jsonb,clock_timestamp()-${age}::int * interval '1 second')`;
+    }
+    await after.assertBroadcast(live, current, permit);
+    await after.release(live);
+    const again = (await repo.claim(op.id, op.owner, randomUUID()))!;
+    await expect(repo.assertBroadcast(again, current, permit)).rejects.toThrow(
+      "INVALID_OPERATION_STAGE",
+    );
+    await repo.release(again);
+  });
   test("five concurrent mints drain in queue order with one signature and three confirmations per operation", async () => {
     const chain = fakeChain();
     const engine = new OperationEngine(repo, chain);

@@ -57,6 +57,9 @@ export function observationDelay(
   }
   if (job?.state === "READY" && job.reason === "WALLET_QUEUE_BUSY") {
     const ahead = job.queueAhead ?? 0;
+    // Only the first waiting tab checks for handoff at this pace. A positive
+    // queue position only renews the ticket in PG, never calls the chain.
+    if (job.queueAhead === 1 || job.queueAhead === 0) return 750;
     if (ahead > 1) return Math.min(6000, 1500 + (ahead - 1) * 1900);
   }
   return fallback;

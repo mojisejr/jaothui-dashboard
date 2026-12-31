@@ -1,3 +1,4 @@
+import { hasMissingEvidence, type JournalEvent } from "./retry";
 import { inventoryRead } from "../create/inventory-read";
 import { type StatusStep } from "./status";
 import {
@@ -16,6 +17,7 @@ import {
   type OperationIntent,
   type Step,
   type Claim,
+  type BroadcastPermit,
   type WalletClaim,
   type Signed,
   type Plan,
@@ -39,6 +41,7 @@ type OpRow = {
   id: string;
   owner: string;
   updated_at: Date;
+  next_attempt_at?: string | null;
   intent_hash: string;
   intent: OperationIntent;
   domain: Domain;
@@ -63,6 +66,7 @@ type StepRow = {
   calldata_hash: string | null;
   transaction_hash: string | null;
   signed_bytes: string | null;
+  never_sent?: boolean;
   transaction_envelope: Step["envelope"];
   receipt: ReceiptProof | null;
   proof: Json;
@@ -71,6 +75,7 @@ const operation = (row: OpRow): Operation => ({
   id: row.id,
   owner: row.owner,
   updatedAt: row.updated_at?.toISOString(),
+  nextAttemptAt: row.next_attempt_at ?? null,
   intentHash: row.intent_hash,
   intent: row.intent,
   domain: row.domain,
@@ -95,6 +100,7 @@ const step = (row: StepRow): Step => ({
   calldataHash: row.calldata_hash,
   hash: row.transaction_hash,
   signedBytes: row.signed_bytes,
+  neverSent: row.never_sent === true,
   envelope: row.transaction_envelope,
   receipt: row.receipt,
   proof: row.proof,
@@ -299,7 +305,7 @@ export class PostgresOperationRepository implements Repository {
     return this.transaction(async (tx) => {
       const rows = await tx.$queryRaw<
         OpRow[]
-      >`SELECT * FROM buffalo_integrity.operation WHERE id=${id}::uuid AND owner=${owner}`;
+      >`SELECT o.*, (SELECT e.detail->>'nextAttemptAt' FROM buffalo_integrity.event e WHERE e.operation_id=o.id AND e.detail ? 'nextAttemptAt' ORDER BY e.id DESC LIMIT 1) AS next_attempt_at FROM buffalo_integrity.operation o WHERE o.id=${id}::uuid AND o.owner=${owner}`;
       if (!rows[0]) throw new IntegrityError("OPERATION_NOT_FOUND");
       return operation(rows[0]);
     });
@@ -457,7 +463,13 @@ export class PostgresOperationRepository implements Repository {
     return this.transaction(async (tx) => {
       const rows = await tx.$queryRaw<
         StepRow[]
-      >`SELECT * FROM buffalo_integrity.step WHERE operation_id=${id}::uuid ORDER BY ordinal`;
+      >`SELECT s.*, (s.state='SIGNED' AND EXISTS (
+        SELECT 1 FROM buffalo_integrity.event e WHERE e.operation_id=s.operation_id AND e.step_id=s.id
+        AND e.kind='SIGNED_BEFORE_BROADCAST' AND e.detail->>'protocol'='2' AND e.detail->>'hash'=s.transaction_hash
+      ) AND NOT EXISTS (
+        SELECT 1 FROM buffalo_integrity.event e WHERE e.operation_id=s.operation_id AND e.step_id=s.id
+        AND e.kind IN ('BROADCAST_STARTED','SIGNED_STEP_RECOVERY','STEP_PENDING','STEP_UNKNOWN')
+      )) AS never_sent FROM buffalo_integrity.step s WHERE operation_id=${id}::uuid ORDER BY ordinal`;
       return rows.map(step);
     });
   }
@@ -626,27 +638,122 @@ export class PostgresOperationRepository implements Repository {
     await this.locked(claim, async (tx) => {
       const guard = await tx.$queryRaw<
         { fence: bigint }[]
-      >`SELECT fence FROM buffalo_integrity.wallet_lease WHERE chain_id=${wallet.chainId} AND sender=${wallet.sender} AND active_step=${current.id}::uuid AND fence=${BigInt(wallet.fence)} FOR UPDATE`;
+      >`SELECT fence FROM buffalo_integrity.wallet_lease WHERE chain_id=${wallet.chainId} AND sender=${wallet.sender} AND active_step=${current.id}::uuid AND fence=${BigInt(wallet.fence)} AND lease_until>clock_timestamp() FOR UPDATE`;
       if (!guard[0]) throw new IntegrityError("STALE_WALLET_LEASE");
       const updated =
-        await tx.$executeRaw`UPDATE buffalo_integrity.step SET nonce=${BigInt(signed.envelope.nonce)},calldata_hash=${payloadHash(signed.envelope.data)},transaction_hash=${signed.hash},signed_bytes=${signed.bytes},transaction_envelope=${JSON.stringify(signed.envelope)}::jsonb,state='SIGNED',updated_at=clock_timestamp() WHERE id=${current.id}::uuid AND operation_id=${claim.id}::uuid AND signed_bytes IS NULL`;
+        await tx.$executeRaw`UPDATE buffalo_integrity.step SET nonce=${BigInt(signed.envelope.nonce)},calldata_hash=${payloadHash(signed.envelope.data)},transaction_hash=${signed.hash},signed_bytes=${signed.bytes},transaction_envelope=${JSON.stringify(signed.envelope)}::jsonb,state='SIGNED',updated_at=clock_timestamp() WHERE id=${current.id}::uuid AND operation_id=${claim.id}::uuid AND state='RESERVED' AND signed_bytes IS NULL AND transaction_hash IS NULL AND nonce IS NULL AND calldata_hash IS NULL AND transaction_envelope IS NULL AND receipt IS NULL AND proof IS NULL`;
       if (!updated) throw new IntegrityError("STEP_ALREADY_SIGNED");
-      await tx.$executeRaw`UPDATE buffalo_integrity.operation SET state='SIGNING',version=version+1,updated_at=clock_timestamp() WHERE id=${claim.id}::uuid`;
+      await tx.$executeRaw`UPDATE buffalo_integrity.operation SET state='SIGNING',reason=NULL,version=version+1,updated_at=clock_timestamp() WHERE id=${claim.id}::uuid`;
       await this.event(
         tx,
         claim.id,
         "SIGNED_BEFORE_BROADCAST",
-        { hash: signed.hash, nonce: signed.envelope.nonce },
+        {
+          hash: signed.hash,
+          nonce: signed.envelope.nonce,
+          protocol: 2,
+          walletFence: wallet.fence,
+        },
         current.id,
       );
     });
   }
-  async assertBroadcast(claim: Claim, current: Step): Promise<void> {
+  async recordMissing(claim: Claim, current: Step) {
+    await this.locked(claim, (tx) =>
+      this.event(
+        tx,
+        claim.id,
+        "SIGNED_HASH_MISSING",
+        { hash: current.hash, fence: claim.fence },
+        current.id,
+      ),
+    );
+  }
+  /** The marker and one-shot permit are committed together before dispatch.
+   * Signed reservations do not expire. The wallet fence must still match the
+   * exact journal that created this transaction, even after a restart. */
+  async assertBroadcast(
+    claim: Claim,
+    current: Step,
+    permit: BroadcastPermit = "first",
+  ): Promise<void> {
     await this.locked(claim, async (tx) => {
-      const guard = await tx.$queryRaw<
-        { id: string }[]
-      >`SELECT s.id FROM buffalo_integrity.step s JOIN buffalo_integrity.wallet_lease w ON w.active_step=s.id AND w.chain_id=s.chain_id AND w.sender=s.sender WHERE s.id=${current.id}::uuid AND s.operation_id=${claim.id}::uuid AND s.signed_bytes IS NOT NULL AND s.state IN ('SIGNED','PENDING','UNKNOWN')`;
-      if (!guard[0]) throw new IntegrityError("STALE_BROADCAST_LEASE");
+      const [guard] = await tx.$queryRaw<
+        {
+          first_send: boolean;
+          version: number;
+          intent_kind: string;
+          manual: boolean;
+          recovered: boolean;
+        }[]
+      >`SELECT o.version, o.intent->>'kind' AS intent_kind,
+        s.state='SIGNED' AND j.detail->>'protocol'='2' AND NOT EXISTS (
+          SELECT 1 FROM buffalo_integrity.event e WHERE e.operation_id=o.id AND e.step_id=s.id
+          AND e.kind IN ('BROADCAST_STARTED','SIGNED_STEP_RECOVERY','STEP_PENDING','STEP_UNKNOWN')
+        ) AS first_send,
+        EXISTS (SELECT 1 FROM buffalo_integrity.event e WHERE e.operation_id=o.id AND e.kind='CREATE_MINT_RECOVERY' AND e.detail->>'fence'=o.fence::text) AS manual,
+        EXISTS (SELECT 1 FROM buffalo_integrity.event e WHERE e.operation_id=o.id AND
+          ((s.kind='mint' AND e.kind='CREATE_MINT_RECOVERY' AND e.detail->>'fence' IS DISTINCT FROM o.fence::text)
+          OR (e.step_id=s.id AND e.kind='SIGNED_STEP_RECOVERY'))) AS recovered
+        FROM buffalo_integrity.step s JOIN buffalo_integrity.operation o ON o.id=s.operation_id
+        JOIN buffalo_integrity.wallet_lease w ON w.active_step=s.id AND w.chain_id=s.chain_id AND w.sender=s.sender
+        JOIN buffalo_integrity.event j ON j.operation_id=o.id AND j.step_id=s.id AND j.kind='SIGNED_BEFORE_BROADCAST'
+        WHERE s.id=${current.id}::uuid AND s.operation_id=${claim.id}::uuid AND s.transaction_hash=${current.hash}
+        AND s.signed_bytes IS NOT NULL AND s.transaction_envelope=${JSON.stringify(current.envelope)}::jsonb
+        AND s.expected=${JSON.stringify(current.expected)}::jsonb AND s.nonce=${BigInt(current.nonce!)}
+        AND s.kind=${current.kind} AND s.sender=${current.sender} AND s.chain_id=${current.chainId}
+        AND s.state IN ('SIGNED','PENDING','UNKNOWN') AND s.receipt IS NULL AND s.proof IS NULL
+        AND j.detail->>'hash'=s.transaction_hash AND (j.detail->>'protocol' IS NULL OR o.intent->>'kind'='identity_repair' OR j.detail->>'walletFence'=w.fence::text)
+        FOR UPDATE OF s,w`;
+      if (
+        !guard ||
+        (permit === "first" && !guard.first_send) ||
+        (permit === "manualMint" &&
+          (!guard.manual || guard.recovered || current.kind !== "mint")) ||
+        (permit === "repair" && guard.intent_kind !== "identity_repair")
+      )
+        throw new IntegrityError("STALE_BROADCAST_LEASE");
+      if (typeof permit === "object") {
+        if (
+          guard.recovered ||
+          guard.manual ||
+          guard.version !== permit.version ||
+          guard.intent_kind === "identity_repair" ||
+          guard.first_send
+        )
+          throw new IntegrityError("INVALID_OPERATION_STAGE");
+        const rows = await tx.$queryRaw<
+          JournalEvent[]
+        >`SELECT kind, step_id, created_at, detail->>'reason' AS reason FROM buffalo_integrity.event
+          WHERE operation_id=${claim.id}::uuid AND (kind<>'SIGNED_HASH_MISSING' OR detail->>'hash'=${current.hash}) ORDER BY id`;
+        if (
+          !hasMissingEvidence(rows) ||
+          rows.filter((r) => r.kind === "SIGNED_BEFORE_BROADCAST").at(-1)
+            ?.step_id !== current.id
+        )
+          throw new IntegrityError("INSUFFICIENT_RECOVERY_EVIDENCE");
+        await this.event(
+          tx,
+          claim.id,
+          "SIGNED_STEP_RECOVERY",
+          {
+            hash: current.hash,
+            operator: permit.operator,
+            role: "operator",
+            reason: "SIGNED_HASH_MISSING",
+            version: permit.version,
+            fence: claim.fence,
+          },
+          current.id,
+        );
+      }
+      await this.event(
+        tx,
+        claim.id,
+        "BROADCAST_STARTED",
+        { hash: current.hash, fence: claim.fence },
+        current.id,
+      );
     });
   }
   async markStep(
@@ -700,7 +807,7 @@ export class PostgresOperationRepository implements Repository {
         if (!held.length)
           throw new IntegrityError("ACTUAL_TOKEN_RESERVED_BY_OTHER");
       }
-      await tx.$executeRaw`UPDATE buffalo_integrity.wallet_lease SET active_step=NULL,lease_until=NULL WHERE chain_id=${current.chainId} AND sender=${current.sender} AND active_step=${current.id}::uuid AND EXISTS (SELECT 1 FROM buffalo_integrity.step WHERE id=${current.id}::uuid AND ((state IN ('CONFIRMED','REVERTED') AND receipt IS NOT NULL) OR (state='RESERVED' AND signed_bytes IS NULL)))`;
+      await tx.$executeRaw`UPDATE buffalo_integrity.wallet_lease SET active_step=NULL,lease_until=NULL WHERE chain_id=${current.chainId} AND sender=${current.sender} AND active_step=${current.id}::uuid AND EXISTS (SELECT 1 FROM buffalo_integrity.step WHERE id=${current.id}::uuid AND ((state IN ('CONFIRMED','REVERTED') AND receipt IS NOT NULL) OR (state='RESERVED' AND signed_bytes IS NULL AND nonce IS NULL AND transaction_hash IS NULL AND transaction_envelope IS NULL AND calldata_hash IS NULL AND receipt IS NULL AND proof IS NULL)))`;
     });
   }
   async complete(claim: Claim, result: PublicationProof): Promise<void> {
@@ -735,7 +842,7 @@ export class PostgresOperationRepository implements Repository {
     await this.locked(claim, async (tx) => {
       const signed = await tx.$queryRaw<
         { id: string }[]
-      >`SELECT id FROM buffalo_integrity.step WHERE operation_id=${claim.id}::uuid AND signed_bytes IS NOT NULL`;
+      >`SELECT id FROM buffalo_integrity.step WHERE operation_id=${claim.id}::uuid AND (state<>'RESERVED' OR signed_bytes IS NOT NULL OR transaction_hash IS NOT NULL OR transaction_envelope IS NOT NULL OR nonce IS NOT NULL OR calldata_hash IS NOT NULL OR receipt IS NOT NULL OR proof IS NOT NULL)`;
       if (signed.length)
         throw new IntegrityError("CANNOT_CANCEL_SIGNED_OPERATION");
       const changed =
