@@ -530,3 +530,79 @@ test.each([
   expect(c.chain.sign).toHaveBeenCalledTimes(1);
   expect(c.chain.broadcast).not.toHaveBeenCalled();
 });
+
+async function lostMint() {
+  const c = await setup();
+  c.chain.broadcast.mockRejectedValueOnce(new Error("timeout"));
+  const v = await c.engine.advance(c.id, c.owner, "mint");
+  expect(v.state).toBe("BROADCAST_UNKNOWN");
+  const step = c.allSteps.get(c.id)![0]!;
+  const authorize = jest.fn(async () => true);
+  const run = () =>
+    c.engine.recoverSignedMint(c.id, c.owner, v.version, authorize);
+  c.chain.sign.mockClear();
+  c.chain.broadcast.mockClear();
+  return { ...c, step, run, authorize };
+}
+test("explicit recovery broadcasts identical signed mint only when missing and nonce free", async () => {
+  const c = await lostMint();
+  c.chain.observe.mockResolvedValueOnce({
+    state: "missing",
+    latestNonce: 0,
+    pendingNonce: 0,
+  });
+  await Promise.all([c.run(), c.run()]);
+  expect(c.chain.sign).not.toHaveBeenCalled();
+  expect(c.chain.broadcast.mock.calls).toEqual([[c.step.signedBytes]]);
+  expect(c.allSteps.get(c.id)).toHaveLength(1);
+  await expect(c.run()).rejects.toThrow("STALE_OPERATION_REVISION");
+  await c.engine.advance(
+    c.id,
+    c.owner,
+    "resume",
+    undefined,
+    async () => "autoReconcile",
+  );
+  expect(c.rows.get(c.id)!.state).toBe("AWAITING_METADATA_ACTION");
+  expect(c.chain.broadcast).toHaveBeenCalledTimes(1);
+});
+test("late receipt stops at registration confirmation and pending never resends", async () => {
+  for (const pending of [true, false]) {
+    const c = await lostMint();
+    if (pending) c.chain.observe.mockResolvedValueOnce({ state: "pending" });
+    await c.run();
+    expect(c.rows.get(c.id)!.state).toBe(
+      pending ? "CHAIN_PENDING" : "AWAITING_METADATA_ACTION",
+    );
+    expect(c.chain.sign).not.toHaveBeenCalled();
+    expect(c.chain.broadcast).not.toHaveBeenCalled();
+  }
+});
+test.each([
+  "pending nonce",
+  "used nonce",
+  "nonce gap",
+  "wrong call",
+  "altered bytes",
+  "not allowed",
+  "token",
+  "other step",
+])("manual mint recovery fails closed for %s", async (problem) => {
+  const c = await lostMint();
+  if (problem === "wrong call") c.step.expected.data = "0x123456";
+  if (problem === "altered bytes") c.step.hash = "0x" + "55".repeat(32);
+  if (problem === "not allowed") c.authorize.mockResolvedValue(false);
+  if (problem === "token") c.rows.get(c.id)!.actualToken = "1234";
+  if (problem === "other step") c.step.kind = "uri";
+  const nonce = problem === "used nonce" ? 1 : problem === "nonce gap" ? -1 : 0;
+  c.chain.observe.mockResolvedValueOnce({
+    state: "missing",
+    latestNonce: nonce,
+    pendingNonce: problem === "pending nonce" ? 1 : nonce,
+  });
+  await c
+    .run()
+    .catch((error: unknown) => expect(error).toBeInstanceOf(IntegrityError));
+  expect(c.chain.sign).not.toHaveBeenCalled();
+  expect(c.chain.broadcast).not.toHaveBeenCalled();
+});

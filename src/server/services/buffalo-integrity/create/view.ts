@@ -21,6 +21,17 @@ export function createView(
   const evidence = op.state === "DRAFT" ? op.result : null;
   return {
     ...status,
+    canRecoverMint:
+      status.state === "BROADCAST_UNKNOWN" &&
+      status.reason === "BROADCAST_RESULT_UNKNOWN" &&
+      !!progress?.unknownRetry?.exhausted &&
+      !progress.mintRecoveryAttempted &&
+      !status.actualToken &&
+      status.steps.length === 1 &&
+      status.steps[0]?.kind === "mint" &&
+      status.steps[0].state === "UNKNOWN" &&
+      !!status.steps[0].hash &&
+      !status.steps[0].receipt,
     canRetryMint:
       status.state === "NEEDS_REVIEW" &&
       status.reason === "GAS_BUDGET_EXCEEDED" &&

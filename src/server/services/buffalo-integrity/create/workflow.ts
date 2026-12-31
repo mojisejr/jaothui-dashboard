@@ -814,6 +814,18 @@ export class BuffaloCreateWorkflow {
       LEFT JOIN buffalo_integrity.step s ON s.id=e.step_id AND s.operation_id=o.id
       WHERE o.id=${op.id}::uuid AND o.owner=${op.owner} AND o.intent->>'kind'='create' ORDER BY e.id`;
   }
+  async authorizeMintRecovery(op: Operation) {
+    const rows = await this.journal(op);
+    if (
+      op.intent.kind !== "create" ||
+      op.state !== "BROADCAST_UNKNOWN" ||
+      rows.some((row) => row.kind === "CREATE_MINT_RECOVERY") ||
+      !journalRetry(rows, "autoReconcile", Date.now(), "CREATE")?.exhausted
+    )
+      return false;
+    await this.drafts.observed(op, "CREATE_MINT_RECOVERY", { fence: op.fence });
+    return true;
+  }
   async recoveryDecision(op: Operation, requested?: RetryMode) {
     if (op.intent.kind !== "create") return "wait";
     const file =
@@ -842,6 +854,9 @@ export class BuffaloCreateWorkflow {
       op.reason === "PUBLIC_ASSET_READBACK_PENDING";
     return {
       ...createTiming(rows, now),
+      mintRecoveryAttempted: rows.some(
+        (row) => row.kind === "CREATE_MINT_RECOVERY",
+      ),
       fileRetry: file
         ? journalRetry(rows, "autoPublication", now, "CREATE")
         : null,

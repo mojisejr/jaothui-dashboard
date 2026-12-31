@@ -5,7 +5,7 @@ import type { Feedback } from "../buffalo-feedback/feedback";
 import { createStatus, stepLabel, stepStatus } from "./status";
 
 type Job = RouterOutputs["buffaloCreate"]["view"];
-type Action = "mint" | "metadata" | "resume";
+type Action = "mint" | "metadata" | "resume" | "recoverMint";
 type Props = {
   job: Job;
   problems: (Feedback | null | undefined)[];
@@ -140,6 +140,12 @@ function describe(p: Props): Display {
         text: "ให้ผู้ดูแลตรวจหลักฐานของรายการนี้ก่อนทำต่อ",
         action: "copy",
       };
+    if (unknown && retry.exhausted && job.canRecoverMint && !p.busy)
+      return {
+        title: "ยังไม่พบผลการสร้าง NFT",
+        text: "กดตรวจธุรกรรมเดิมบนเชน หากยังไม่พบและลำดับกระเป๋ายังว่าง ระบบจะส่งเฉพาะคำสั่งเดิมที่ลงนามไว้ ห้ามเพิ่มรายการใหม่",
+        action: "recoverMint",
+      };
     if (retry.exhausted && !p.busy)
       return {
         title: files
@@ -245,6 +251,7 @@ function describe(p: Props): Display {
 }
 const buttonLabels = {
   mint: "สร้าง NFT",
+  recoverMint: "ตรวจและกู้ธุรกรรมเดิม",
   metadata: "บันทึกทะเบียน",
   resume: "ดำเนินการต่อรายการเดิม",
   copy: "คัดลอกข้อมูลส่งผู้ดูแล",
@@ -382,6 +389,7 @@ export function CreateProgress(p: Props) {
         return p.edit();
       case "read":
         return p.retryRead();
+      case "recoverMint":
       case "mint":
       case "metadata":
       case "resume":

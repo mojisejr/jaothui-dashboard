@@ -40,12 +40,18 @@ export function journalRetry(
     mode === "autoReconcile"
       ? rows.map((row) => row.kind).lastIndexOf("SIGNED_BEFORE_BROADCAST")
       : 0;
-  const segment = rows.slice(Math.max(0, start));
+  // Only the explicit, fenced create recovery grants another read-only window.
+  const manual =
+    scope === "CREATE" && mode === "autoReconcile"
+      ? rows.map((row) => row.kind).lastIndexOf("CREATE_MINT_RECOVERY")
+      : -1;
+  const segment = rows.slice(Math.max(0, start, manual));
   const first = segment.find((row) =>
     mode === "autoPublication"
       ? row.kind === "RECOVERY_REQUIRED" &&
         row.reason === "PUBLIC_ASSET_READBACK_PENDING"
-      : row.kind === "BROADCAST_UNKNOWN",
+      : row.kind === "BROADCAST_UNKNOWN" ||
+        (scope === "CREATE" && row.kind === "CREATE_MINT_RECOVERY"),
   );
   const signedAt =
     segment[0]?.kind === "SIGNED_BEFORE_BROADCAST"
