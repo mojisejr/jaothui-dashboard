@@ -1615,3 +1615,12 @@ test("mixed image replacement rejects changed operation upload bytes", async () 
   await expect(c.workflow.prepare(op)).rejects.toThrow("UPLOAD_NOT_READY");
   expect(put).not.toHaveBeenCalled();
 });
+
+test("ordinary pending edit observes the current transaction without replaying prerequisites or signing", async () => {
+  const c = setupEdit(),
+    op = await c.start({ name: "fresh" });
+  op.state = "CHAIN_PENDING";
+  c.db.$queryRaw.mockResolvedValue([]);
+  expect(await c.workflow.recoveryDecision(op)).toBe("autoReconcile");
+  expect(await c.workflow.recoveryDecision(op, "autoPublication")).toBe("wait");
+});

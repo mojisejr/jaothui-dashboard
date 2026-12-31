@@ -67,7 +67,7 @@ test("shared account and exact expectedVersion reach the same durable engine", a
   const advance = jest.fn(),
     view = jest.fn().mockResolvedValue({ state: "CHAIN_PENDING" }),
     factory = () =>
-      ({ engine: { advance }, workflow: { view } }) as unknown as EditRuntime,
+      ({ engine: { advanceOnly: advance }, workflow: { view } }) as unknown as EditRuntime,
     caller = createBuffaloEditRouter(factory).createCaller(context());
   await caller.advance({ id: input.key, version: 7 });
   expect(advance).toHaveBeenCalledWith(
