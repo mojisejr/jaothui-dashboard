@@ -158,11 +158,15 @@ export function memoryRepository() {
         signedBytes: signed.bytes,
         envelope: signed.envelope,
         state: "SIGNED",
+        neverSent: true,
       });
       rows.get(claim.id)!.state = "SIGNING";
     },
-    async assertBroadcast() {
-      return undefined;
+    async assertBroadcast(claim, current, permit = "first") {
+      const row = allSteps.get(claim.id)!.find((s) => s.id === current.id)!;
+      if (permit === "first" && !row.neverSent)
+        throw new IntegrityError("STALE_BROADCAST_LEASE");
+      row.neverSent = false;
     },
     async markStep(claim, current, state, receipt, proof) {
       const row = allSteps
@@ -263,6 +267,7 @@ export function fakeChain(): jest.Mocked<ChainPorts> {
     verifyPublication: jest.fn(async () => true),
   };
   return {
+    assertRecoveryFunds: jest.fn(async () => undefined),
     prepare: jest.fn(ports.prepare),
     nextStep: jest.fn(ports.nextStep),
     nonce: jest.fn(ports.nonce),

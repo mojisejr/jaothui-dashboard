@@ -248,11 +248,11 @@ test("an uncertain signed hash stays in observation without rebroadcast or nextS
     state: "BROADCAST_UNKNOWN",
     reason: "BROADCAST_RESULT_UNKNOWN",
   });
-  Object.assign(c.step, { state: "UNKNOWN", receipt: null });
+  Object.assign(c.step, { state: "UNKNOWN", receipt: null, proof: null });
   c.chain.observe.mockResolvedValue({
     state: "missing",
-    latestNonce: 0,
-    pendingNonce: 0,
+    latestNonce: 1,
+    pendingNonce: 1,
   });
   await c.engine.advance(
     c.op.id,

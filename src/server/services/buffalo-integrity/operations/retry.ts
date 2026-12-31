@@ -4,6 +4,7 @@ export type RetryMode = "autoPublication" | "autoReconcile";
 export type JournalEvent = {
   kind: string;
   reason: string | null;
+  next_attempt_at?: string | null;
   created_at: Date;
   step_id: string | null;
   step_kind?: string | null;
@@ -29,6 +30,40 @@ export const retryEvent = (
     ? `${scope}_PUBLICATION_ATTEMPT`
     : `${scope}_RECONCILE_ATTEMPT`;
 
+/** Only actual negative lookups qualify. Network failures, timeouts and old
+ * attempt counters alone cannot authorize a transaction. */
+export function hasMissingEvidence(rows: JournalEvent[]) {
+  const start = rows
+    .map((row) => row.kind)
+    .lastIndexOf("SIGNED_BEFORE_BROADCAST");
+  const signed = rows[start];
+  if (!signed?.step_id) return false;
+  let count = 0,
+    last = 0;
+  for (const row of rows.slice(start + 1)) {
+    if (
+      [
+        "CHAIN_PENDING",
+        "SIGNED_STEP_RECOVERY",
+        "CREATE_MINT_RECOVERY",
+      ].includes(row.kind)
+    ) {
+      count = 0;
+      continue;
+    }
+    if (row.kind !== "SIGNED_HASH_MISSING" || row.step_id !== signed.step_id)
+      continue;
+    if (
+      count === delays.length ||
+      (count > 0 && +row.created_at - last < delays[count - 1]!)
+    )
+      continue;
+    last = +row.created_at;
+    count = Math.min(delays.length, count + 1);
+  }
+  return count === delays.length;
+}
+
 export function journalRetry(
   rows: JournalEvent[],
   mode: RetryMode,
@@ -45,12 +80,17 @@ export function journalRetry(
     scope === "CREATE" && mode === "autoReconcile"
       ? rows.map((row) => row.kind).lastIndexOf("CREATE_MINT_RECOVERY")
       : -1;
-  const segment = rows.slice(Math.max(0, start, manual));
+  const recovered =
+    mode === "autoReconcile"
+      ? rows.map((r) => r.kind).lastIndexOf("SIGNED_STEP_RECOVERY")
+      : -1;
+  const segment = rows.slice(Math.max(0, start, manual, recovered));
   const first = segment.find((row) =>
     mode === "autoPublication"
       ? row.kind === "RECOVERY_REQUIRED" &&
         row.reason === "PUBLIC_ASSET_READBACK_PENDING"
       : row.kind === "BROADCAST_UNKNOWN" ||
+        row.kind === "SIGNED_STEP_RECOVERY" ||
         (scope === "CREATE" && row.kind === "CREATE_MINT_RECOVERY"),
   );
   const signedAt =
@@ -66,6 +106,14 @@ export function journalRetry(
   const attempts = segment.filter(
     (row) => row.kind === retryEvent(mode, scope),
   );
+  // A throttled read is a bounded transport attempt, not successful
+  // evidence. Permit up to four additional probes inside the same window.
+  const unavailable = segment.filter(
+    (row) =>
+      row.next_attempt_at &&
+      +row.created_at >= +(attempts[0]?.created_at ?? Infinity),
+  ).length;
+  const charged = Math.max(0, attempts.length - Math.min(4, unavailable));
   const deadline = anchor + 300000;
   const latestAttempt = attempts.at(-1);
   // Another tab can observe the charged final attempt before its result is
@@ -83,7 +131,11 @@ export function journalRetry(
     };
   }
   const last = latestAttempt?.created_at.getTime() ?? anchor;
-  const next = last + (delays[attempts.length] ?? 0);
+  const cooldown = segment.reduce(
+    (at, row) => Math.max(at, Date.parse(row.next_attempt_at ?? "") || 0),
+    0,
+  );
+  const next = Math.max(cooldown, last + (delays[charged] ?? 0));
   // A tab can be absent for the entire window after a successful broadcast.
   // Keep the first observation due for that signed edit. The operation lease
   // records the attempt before reading the receipt, so reloads cannot renew it.
@@ -100,7 +152,7 @@ export function journalRetry(
         row.kind === "STEP_PENDING" && row.step_id === segment[0]?.step_id,
     );
   const exhausted =
-    attempts.length >= delays.length ||
+    charged >= delays.length ||
     next >= deadline ||
     (now >= deadline && !missedFirstCheck);
   return {

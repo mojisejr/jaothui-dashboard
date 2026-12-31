@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
+  IntegrityError,
   BoundMicrochipError,
   LegacyMetadataReconstructionError,
 } from "../services/buffalo-integrity/operations/hash";
@@ -39,6 +40,21 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 function safeCode(error: unknown): string {
+  // Surface only typed, allowlisted codes, never wrapped provider messages.
+  let cause: unknown = error;
+  for (let depth = 0; depth < 12 && cause instanceof Error; depth++) {
+    if (
+      cause instanceof IntegrityError &&
+      [
+        "RPC_RATE_LIMITED",
+        "RPC_TIMEOUT",
+        "RPC_UNAVAILABLE",
+        "RPC_INVALID_RESPONSE",
+      ].includes(cause.code)
+    )
+      return cause.code;
+    cause = cause.cause;
+  }
   // Transport BAD_REQUEST is an HTTP category; retain our typed preflight cause.
   if (object(error) && error.cause instanceof LegacyMetadataReconstructionError)
     return safeCode(error.cause);

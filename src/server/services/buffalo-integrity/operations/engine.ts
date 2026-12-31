@@ -1,3 +1,5 @@
+import { recoveryOperator } from "./recovery";
+import { rpcRetryAt, withRpcContext } from "./rpc-transport";
 import { operationStatus } from "./status";
 import { isDatabaseRepairPlan } from "./types";
 import {
@@ -23,6 +25,7 @@ import {
   type ChainPorts,
   type Operation,
   type Claim,
+  type BroadcastPermit,
   type Step,
   type Domain,
   type OperationIntent,
@@ -30,6 +33,18 @@ import {
   type Plan,
 } from "./types";
 
+function unsigned(step: Step) {
+  return (
+    step.state === "RESERVED" &&
+    step.signedBytes === null &&
+    step.hash === null &&
+    step.nonce === null &&
+    step.calldataHash === null &&
+    step.envelope === null &&
+    step.receipt === null &&
+    step.proof === null
+  );
+}
 function assertPlan(plan: Plan, operation: Operation) {
   if (
     payloadHash({
@@ -59,6 +74,8 @@ export async function verifySignedEnvelope(
   if (
     keccak256(signed.bytes as Hex).toLowerCase() !==
       signed.hash.toLowerCase() ||
+    step.sender.toLowerCase() !== plan.sender.toLowerCase() ||
+    step.chainId !== plan.domain.chainId ||
     sender.toLowerCase() !== step.sender.toLowerCase() ||
     envelope.from.toLowerCase() !== step.sender.toLowerCase() ||
     parsed.chainId !== step.chainId ||
@@ -136,7 +153,10 @@ export class OperationEngine {
     const claim = await this.repository.claim(id, owner, randomUUID());
     if (!claim) return null;
     try {
-      return await callback(claim, await this.repository.get(id, owner));
+      return await withRpcContext(
+        { operationId: id, deadline: Date.now() + this.budget.milliseconds },
+        async () => callback(claim, await this.repository.get(id, owner)),
+      );
     } finally {
       await this.repository.release(claim);
     }
@@ -177,6 +197,8 @@ export class OperationEngine {
     authorize: (op: Operation) => Promise<boolean>,
   ) {
     await this.withClaim(id, owner, async (claim, op) => {
+      if (Date.parse(op.nextAttemptAt ?? "") > Date.now())
+        throw new IntegrityError("RPC_RATE_LIMITED");
       if (op.version !== expectedVersion)
         throw new IntegrityError("STALE_OPERATION_REVISION");
       if (
@@ -231,13 +253,159 @@ export class OperationEngine {
           step,
           this.budget.now() + this.budget.milliseconds,
           false,
-          false,
-          true,
+          "manualMint",
         )
       )
         await this.repository.setState(claim, "AWAITING_METADATA_ACTION");
     });
   }
+  /** Operator CLI only. The database independently consumes the single-use
+   * permit under the operation and wallet locks. No signing path is reachable. */
+  async recoverSignedStep(
+    id: string,
+    owner: string,
+    request: {
+      version: number;
+      stepId: string;
+      hash: string;
+      observeOnly: boolean;
+    },
+    token: string,
+  ) {
+    const operator = recoveryOperator(token);
+    const result = await this.withClaim(id, owner, async (claim, op) => {
+      if (Date.parse(op.nextAttemptAt ?? "") > Date.now())
+        throw new IntegrityError("RPC_RATE_LIMITED");
+      if (op.version !== request.version)
+        throw new IntegrityError("STALE_OPERATION_REVISION");
+      if (
+        typeof request.observeOnly !== "boolean" ||
+        op.intent.kind === "identity_repair" ||
+        ![
+          "BROADCAST_UNKNOWN",
+          "CHAIN_PENDING",
+          "SIGNING",
+          "RECOVERY_REQUIRED",
+        ].includes(op.state) ||
+        (op.state === "RECOVERY_REQUIRED" &&
+          ![
+            "ADAPTER_UNAVAILABLE",
+            "REQUEST_BUDGET_EXCEEDED",
+            "RPC_RATE_LIMITED",
+          ].includes(op.reason ?? "")) ||
+        !op.plan ||
+        isDatabaseRepairPlan(op.plan)
+      )
+        throw new IntegrityError("INVALID_OPERATION_STAGE");
+      const steps = await this.repository.steps(id),
+        step = steps.at(-1);
+      if (
+        !step ||
+        step.id !== request.stepId ||
+        step.hash !== request.hash ||
+        !step.signedBytes ||
+        step.neverSent === true ||
+        !["SIGNED", "UNKNOWN", "PENDING"].includes(step.state) ||
+        step.proof !== null ||
+        step.receipt !== null ||
+        steps
+          .slice(0, -1)
+          .some((s) => s.state !== "CONFIRMED" || !s.receipt || !s.proof)
+      )
+        throw new IntegrityError("INVALID_OPERATION_STAGE");
+      const deadline = this.budget.now() + this.budget.milliseconds;
+      if (
+        await this.reconcile(
+          claim,
+          op,
+          step,
+          deadline,
+          false,
+          request.observeOnly
+            ? undefined
+            : { operator, version: request.version },
+        )
+      ) {
+        await this.repository.setState(
+          claim,
+          step.kind === "mint" ? "AWAITING_METADATA_ACTION" : "CHAIN_STEPS",
+        );
+      }
+      return true;
+    });
+    if (!result) throw new IntegrityError("ACCOUNT_OPERATION_BUSY");
+    return this.status(id, owner);
+  }
+  private async validateRecovery(
+    claim: Claim,
+    op: Operation,
+    current: Step,
+    deadline: number,
+  ) {
+    const plan = op.plan;
+    if (
+      !plan ||
+      isDatabaseRepairPlan(plan) ||
+      op.intent.kind === "identity_repair" ||
+      op.intentHash !== payloadHash({ intent: op.intent, domain: op.domain })
+    )
+      throw new IntegrityError("STEP_INTENT_CONFLICT");
+    assertPlan(plan, op);
+    const steps = await this.repository.steps(op.id);
+    if (
+      steps.length > 8 ||
+      steps.at(-1)?.id !== current.id ||
+      (op.intent.kind === "create" &&
+        (steps[0]?.kind !== "mint" ||
+          (current.kind === "mint"
+            ? op.actualToken !== null || steps.length !== 1
+            : !op.actualToken))) ||
+      (op.intent.kind === "edit" && steps.some((s) => s.kind === "mint"))
+    )
+      throw new IntegrityError("INVALID_OPERATION_STAGE");
+    for (const [index, step] of steps.entries()) {
+      if (
+        step.operationId !== op.id ||
+        step.ordinal !== index ||
+        !step.signedBytes ||
+        !step.hash ||
+        !step.envelope ||
+        step.nonce === null ||
+        !Number.isSafeInteger(Number(step.nonce)) ||
+        Number(step.nonce) < 0 ||
+        !step.expected.effects.length ||
+        step.expected.effects.length > 16 ||
+        step.calldataHash !== payloadHash(step.expected.data)
+      )
+        throw new IntegrityError("STEP_INTENT_CONFLICT");
+      await verifySignedEnvelope(
+        step,
+        { hash: step.hash, bytes: step.signedBytes, envelope: step.envelope },
+        Number(step.nonce),
+        plan,
+      );
+      if (
+        step.id !== current.id &&
+        (step.state !== "CONFIRMED" ||
+          !step.receipt ||
+          !step.proof ||
+          !(await this.reconcile(claim, op, step, deadline, true)))
+      )
+        throw new IntegrityError("CONFIRMED_RECEIPT_CHANGED");
+    }
+    const planned = await this.io(deadline, () =>
+      this.chain.nextStep(op, steps.slice(0, -1)),
+    );
+    if (
+      planned?.kind !== current.kind ||
+      payloadHash(planned.call) !== payloadHash(current.expected)
+    )
+      throw new IntegrityError("STEP_INTENT_CONFLICT");
+    if (!this.chain.assertRecoveryFunds)
+      throw new IntegrityError("INTEGRITY_PORT_CONFIGURATION_REQUIRED");
+    await this.io(deadline, () => this.chain.assertRecoveryFunds!(op, current));
+  }
+
   async advance(...args: Parameters<OperationEngine["advanceOnly"]>) {
     await this.advanceOnly(...args);
     return this.status(args[0], args[1]);
@@ -254,6 +422,7 @@ export class OperationEngine {
     await this.withClaim(id, owner, async (claim, initial) => {
       if (expectedVersion !== undefined && initial.version !== expectedVersion)
         throw new IntegrityError("STALE_OPERATION_REVISION");
+      if (Date.parse(initial.nextAttemptAt ?? "") > Date.now()) return;
       if (["DRAFT", "CANCELLED"].includes(initial.state))
         throw new IntegrityError("INVALID_OPERATION_STAGE");
       if (initial.state === "COMPLETED") return;
@@ -302,7 +471,21 @@ export class OperationEngine {
         throw new IntegrityError("REPAIR_DATABASE_EXECUTOR_REQUIRED");
       try {
         const mode = recoveryDecision ? await recoveryDecision(initial) : null;
-        if (mode === "wait") return;
+        if (mode === "wait") {
+          // A crash between committing a proof and updating operation state
+          // must not strand the signed wallet behind an exhausted read window.
+          if (
+            initial.intent.kind !== "identity_repair" &&
+            ["CHAIN_PENDING", "BROADCAST_UNKNOWN", "SIGNING"].includes(
+              initial.state,
+            )
+          ) {
+            const last = (await this.repository.steps(id)).at(-1);
+            if (last?.state === "CONFIRMED")
+              await this.recoverConfirmedWork(claim, initial, "autoReconcile");
+          }
+          return;
+        }
         if (mode) {
           await this.recoverConfirmedWork(claim, initial, mode);
           return;
@@ -337,6 +520,79 @@ export class OperationEngine {
           );
           return;
         }
+        const retry = rpcRetryAt(error);
+        if (
+          initial.intent.kind !== "identity_repair" &&
+          (retry !== undefined ||
+            !(error instanceof IntegrityError) ||
+            ["RPC_UNAVAILABLE", "REQUEST_BUDGET_EXCEEDED"].includes(error.code))
+        ) {
+          const steps = await this.repository.steps(id);
+          const current = steps.find((s) => s.state !== "CONFIRMED");
+          const evidence =
+            retry !== undefined
+              ? { nextAttemptAt: new Date(retry).toISOString() }
+              : undefined;
+          const reason =
+            retry !== undefined
+              ? "RPC_RATE_LIMITED"
+              : error instanceof IntegrityError
+                ? error.code
+                : "ADAPTER_UNAVAILABLE";
+          if (
+            current?.signedBytes &&
+            current.neverSent &&
+            current.state === "SIGNED"
+          ) {
+            await this.repository.setState(
+              claim,
+              "SIGNING",
+              "SIGNED_AWAITING_BROADCAST",
+              undefined,
+              evidence,
+            );
+            return;
+          }
+          if (
+            current?.signedBytes &&
+            ["SIGNED", "UNKNOWN", "PENDING"].includes(current.state)
+          ) {
+            if (current.state === "SIGNED")
+              await this.repository.markStep(claim, current, "UNKNOWN");
+            const pending = current.state === "PENDING";
+            await this.repository.setState(
+              claim,
+              pending ? "CHAIN_PENDING" : "BROADCAST_UNKNOWN",
+              pending ? reason : "BROADCAST_RESULT_UNKNOWN",
+              undefined,
+              evidence,
+            );
+            return;
+          }
+          if (current && unsigned(current))
+            await this.repository.releaseWallet(claim, current);
+          // A read failure during publication does not reset its retry allowance.
+          if (initial.reason === "PUBLIC_ASSET_READBACK_PENDING") {
+            await this.repository.setState(
+              claim,
+              "RECOVERY_REQUIRED",
+              initial.reason,
+              undefined,
+              evidence,
+            );
+            return;
+          }
+          const live = await this.repository.get(id, owner);
+          if (live.state === "COMPLETED") return;
+          await this.repository.setState(
+            claim,
+            steps.some((s) => s.hash) ? "RECOVERY_REQUIRED" : "RETRYABLE",
+            reason,
+            undefined,
+            evidence,
+          );
+          return;
+        }
         if (error instanceof IntegrityError) {
           // Stale workers never change state or broadcast; the current owner reconciles its journal.
           if (
@@ -352,18 +608,13 @@ export class OperationEngine {
             // A rejected quote never consumes a nonce. Release only the unsigned
             // step's wallet slot, retaining the operation and chip reservation.
             for (const step of await this.repository.steps(id)) {
-              if (
-                step.state === "RESERVED" &&
-                !step.signedBytes &&
-                !step.hash &&
-                step.nonce === null
-              )
+              if (unsigned(step))
                 await this.repository.releaseWallet(claim, step);
             }
           }
           if (error.code === "INTEGRITY_WRITES_PAUSED") {
             for (const step of await this.repository.steps(id))
-              if (!step.signedBytes && step.state === "RESERVED")
+              if (unsigned(step))
                 await this.repository.releaseWallet(claim, step);
             await this.repository.setState(claim, "READY", error.code);
             return;
@@ -444,11 +695,13 @@ export class OperationEngine {
     const steps = await this.repository.steps(op.id);
     const deadline = this.budget.now() + this.budget.milliseconds;
     if (mode === "autoReconcile") {
-      if (!["CHAIN_PENDING", "BROADCAST_UNKNOWN"].includes(op.state)) return;
-      const current = steps.find((s) => s.state !== "CONFIRMED");
+      if (!["CHAIN_PENDING", "BROADCAST_UNKNOWN", "SIGNING"].includes(op.state))
+        return;
+      const current =
+        steps.find((s) => s.state !== "CONFIRMED") ?? steps.at(-1);
       if (!current?.hash || !current.signedBytes)
         throw new IntegrityError("MISSING_DURABLE_NONCE");
-      if (await this.reconcile(claim, op, current, deadline, false, true))
+      if (await this.reconcile(claim, op, current, deadline))
         await this.repository.setState(
           claim,
           current.kind === "mint" ? "AWAITING_METADATA_ACTION" : "CHAIN_STEPS",
@@ -586,6 +839,13 @@ export class OperationEngine {
       }
       return;
     }
+    if (!unsigned(current)) throw new IntegrityError("MISSING_DURABLE_NONCE");
+    if (
+      current.kind === "mint" &&
+      operation.reason === "RPC_RATE_LIMITED" &&
+      action !== "mint"
+    )
+      throw new IntegrityError("EXPLICIT_MINT_ACTION_REQUIRED");
     const wallet = await this.repository.wallet(claim, current);
     if (!wallet) {
       await this.repository.setState(claim, "READY", "WALLET_QUEUE_BUSY");
@@ -619,38 +879,61 @@ export class OperationEngine {
     // This is also the recovery path after a crash immediately before broadcast.
     await this.broadcast(claim, journaled, deadline);
   }
-  private async broadcast(claim: Claim, step: Step, deadline: number) {
+  private async broadcast(
+    claim: Claim,
+    step: Step,
+    deadline: number,
+    permit: BroadcastPermit = "first",
+    recovery = false,
+  ) {
+    // No dispatch is possible until all reads pass and the marker commits.
+    if (this.chain.beforeBroadcast)
+      await this.io(deadline, async () =>
+        this.chain.beforeBroadcast!(
+          await this.repository.get(claim.id, claim.owner),
+          step,
+        ),
+      );
+    if (recovery) {
+      const nonce = await this.io(deadline, () =>
+        this.chain.nonce(step.sender),
+      );
+      if (
+        nonce.latest !== Number(step.nonce) ||
+        nonce.pending !== Number(step.nonce)
+      )
+        throw new IntegrityError("UNMANAGED_PENDING_NONCE");
+    }
+    await this.io(deadline, () =>
+      this.repository.assertBroadcast(claim, step, permit),
+    );
+    let hash: string;
     try {
-      await this.repository.assertBroadcast(claim, step);
-      if (this.chain.beforeBroadcast)
-        await this.io(deadline, async () =>
-          this.chain.beforeBroadcast!(
-            await this.repository.get(claim.id, claim.owner),
-            step,
-          ),
-        );
-      const hash = await this.io(deadline, () =>
+      hash = await this.io(deadline, () =>
         this.chain.broadcast(step.signedBytes!),
       );
-      if (hash.toLowerCase() !== step.hash!.toLowerCase())
-        throw new IntegrityError("BROADCAST_HASH_MISMATCH");
-      await this.repository.markStep(claim, step, "PENDING");
-      await this.repository.setState(claim, "CHAIN_PENDING");
     } catch (error) {
-      if (error instanceof IntegrityError) throw error;
       reportDiagnostic(error, {
         code: "BROADCAST_RESULT_UNKNOWN",
         operationId: claim.id,
         outcome: "unknown",
         nextAction: "resume_existing",
       });
+      const retry = rpcRetryAt(error);
       await this.repository.markStep(claim, step, "UNKNOWN");
       await this.repository.setState(
         claim,
         "BROADCAST_UNKNOWN",
         "BROADCAST_RESULT_UNKNOWN",
+        undefined,
+        retry ? { nextAttemptAt: new Date(retry).toISOString() } : undefined,
       );
+      return;
     }
+    if (hash.toLowerCase() !== step.hash!.toLowerCase())
+      throw new IntegrityError("BROADCAST_HASH_MISMATCH");
+    await this.repository.markStep(claim, step, "PENDING");
+    await this.repository.setState(claim, "CHAIN_PENDING");
   }
   private async reconcile(
     claim: Claim,
@@ -658,8 +941,7 @@ export class OperationEngine {
     current: Step,
     deadline: number,
     reviewOnly = false,
-    observeOnly = false,
-    manualMint = false,
+    permit?: BroadcastPermit,
   ): Promise<boolean> {
     const observation = await this.io(deadline, () =>
       this.chain.observe(current),
@@ -677,27 +959,25 @@ export class OperationEngine {
     )
       return false;
     if (observation.state === "pending") {
+      if (current.state === "CONFIRMED")
+        throw new IntegrityError("CONFIRMED_RECEIPT_CHANGED");
+      if (current.state !== "PENDING")
+        await this.repository.markStep(claim, current, "PENDING");
       await this.repository.setState(claim, "CHAIN_PENDING");
       return false;
     }
     if (observation.state === "missing") {
-      if (current.nonce === null)
+      if (
+        current.nonce === null ||
+        !Number.isSafeInteger(Number(current.nonce)) ||
+        Number(current.nonce) < 0
+      )
         throw new IntegrityError("MISSING_DURABLE_NONCE");
-      if (manualMint) {
-        if (
-          observation.latestNonce !== Number(current.nonce) ||
-          observation.pendingNonce !== Number(current.nonce)
-        )
-          throw new IntegrityError("UNMANAGED_PENDING_NONCE");
-        // assertBroadcast requires the original wallet reservation and live fence.
-        await this.broadcast(claim, current, deadline);
-        return false;
-      }
-      if (observation.latestNonce > Number(current.nonce)) {
-        await this.repository.markStep(claim, current, "REVIEW");
-        throw new IntegrityError("NONCE_CONSUMED_BY_UNKNOWN_TRANSACTION");
-      }
-      if (current.state === "CONFIRMED") {
+      if (
+        current.state === "CONFIRMED" ||
+        current.receipt !== null ||
+        current.proof !== null
+      ) {
         await this.repository.markStep(claim, current, "UNKNOWN");
         await this.repository.setState(
           claim,
@@ -706,17 +986,47 @@ export class OperationEngine {
         );
         return false;
       }
-      if (observeOnly) return false;
-      const wallet = await this.repository.wallet(claim, current);
-      if (!wallet) {
-        await this.repository.setState(
-          claim,
-          "RECOVERY_REQUIRED",
-          "WALLET_RESERVATION_CONFLICT",
-        );
+      if (
+        observation.latestNonce !== Number(current.nonce) ||
+        observation.pendingNonce !== Number(current.nonce)
+      ) {
+        const code =
+          observation.latestNonce > Number(current.nonce)
+            ? "NONCE_CONSUMED_BY_UNKNOWN_TRANSACTION"
+            : "UNMANAGED_PENDING_NONCE";
+        if (!permit) await this.repository.markStep(claim, current, "REVIEW");
+        throw new IntegrityError(code);
+      }
+      if (operation.intent.kind === "identity_repair") {
+        // Preserve the existing explicitly driven repair workflow.
+        if (!(await this.repository.wallet(claim, current)))
+          throw new IntegrityError("WALLET_RESERVATION_CONFLICT");
+        await this.broadcast(claim, current, deadline, "repair");
         return false;
       }
-      await this.broadcast(claim, current, deadline); // identical bytes/hash/nonce only, never re-sign
+      if (
+        permit !== undefined ||
+        (operation.state === "SIGNING" &&
+          current.state === "SIGNED" &&
+          current.neverSent)
+      ) {
+        await this.validateRecovery(claim, operation, current, deadline);
+        await this.broadcast(claim, current, deadline, permit ?? "first", true);
+        return false;
+      }
+      // No proof this is the first send. Normal advance is observation-only.
+      if (current.state !== "UNKNOWN")
+        await this.repository.markStep(claim, current, "UNKNOWN");
+      await this.repository.recordMissing?.(claim, current);
+      if (
+        operation.state !== "BROADCAST_UNKNOWN" ||
+        operation.reason !== "BROADCAST_RESULT_UNKNOWN"
+      )
+        await this.repository.setState(
+          claim,
+          "BROADCAST_UNKNOWN",
+          "BROADCAST_RESULT_UNKNOWN",
+        );
       return false;
     }
     const receipt = observation.receipt;
@@ -737,6 +1047,10 @@ export class OperationEngine {
     if (!operation.plan || isDatabaseRepairPlan(operation.plan))
       throw new IntegrityError("REPAIR_DATABASE_EXECUTOR_REQUIRED");
     if (observation.confirmations < operation.plan.confirmations) {
+      if (current.state === "CONFIRMED")
+        throw new IntegrityError("CONFIRMED_RECEIPT_CHANGED");
+      if (current.state !== "PENDING" || !current.receipt)
+        await this.repository.markStep(claim, current, "PENDING", receipt);
       await this.repository.setState(claim, "CHAIN_PENDING");
       return false;
     }

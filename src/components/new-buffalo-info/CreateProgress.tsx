@@ -112,6 +112,28 @@ function describe(p: Props): Display {
         " ให้ผู้ดูแลตรวจรายการเดิมก่อนทำต่อ",
       action: "copy",
     };
+  if (
+    job.state === "RETRYABLE" &&
+    job.reason === "RPC_RATE_LIMITED" &&
+    !job.actualToken &&
+    !job.steps.some((s) => s.hash)
+  )
+    return {
+      title: "ยังไม่ได้ส่งคำขอสร้าง NFT",
+      text: "เครือข่ายจำกัดคำขอชั่วคราว รอให้พร้อมแล้วกดสร้าง NFT จากรายการนี้อีกครั้ง",
+      action: "mint",
+    };
+  if (
+    ["CHAIN_PENDING", "SIGNING", "BROADCAST_UNKNOWN"].includes(job.state) &&
+    !job.progress?.unknownRetry?.exhausted &&
+    job.nextAttemptAt &&
+    Date.parse(job.nextAttemptAt) > Date.now()
+  )
+    return {
+      title: "รอเครือข่ายพร้อม",
+      text: "เครือข่ายจำกัดคำขอชั่วคราว เปิดหน้านี้ไว้ ระบบจะตรวจรายการเดิมต่อเอง",
+      working: true,
+    };
   const files =
     p.automaticMode === "autoPublication" ||
     (job.state === "RECOVERY_REQUIRED" &&
@@ -370,11 +392,18 @@ export function CreateProgress(p: Props) {
   const display = describe(p);
   const progress = job.progress;
   const [now, setNow] = useState(Date.now);
+  const waitSeconds =
+    job.nextAttemptAt &&
+    (display.action === "mint" || display.action === "resume")
+      ? Math.max(0, Math.ceil((Date.parse(job.nextAttemptAt) - now) / 1000))
+      : 0;
+  const cooling = waitSeconds > 0;
   useEffect(() => {
-    if (!display.working || progress?.currentPhase == null) return;
+    if (!cooling && (!display.working || progress?.currentPhase == null))
+      return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [display.working, progress?.currentPhase]);
+  }, [display.working, progress?.currentPhase, cooling]);
   const complete = job.state === "COMPLETED";
   const mintDone =
     !!job.actualToken &&
@@ -526,15 +555,17 @@ export function CreateProgress(p: Props) {
           <button
             className={cta}
             onClick={press}
-            disabled={p.busy}
+            disabled={p.busy || cooling}
             data-mint-nft={display.action === "mint" || undefined}
             data-mint-metadata={display.action === "metadata" || undefined}
           >
-            {display.action === "read"
-              ? p.retryLabel
-              : job.canRetryMint && display.action === "mint"
-                ? "ตรวจค่าธรรมเนียมและสร้าง NFT"
-                : buttonLabels[display.action]}
+            {cooling
+              ? "รอเครือข่าย " + waitSeconds + " วินาที"
+              : display.action === "read"
+                ? p.retryLabel
+                : job.canRetryMint && display.action === "mint"
+                  ? "ตรวจค่าธรรมเนียมและสร้าง NFT"
+                  : buttonLabels[display.action]}
           </button>
         )
       )}

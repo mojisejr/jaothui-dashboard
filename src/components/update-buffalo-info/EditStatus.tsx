@@ -269,9 +269,28 @@ function describe({
       button: "แก้ไขข้อมูลอื่น",
     };
   if (
+    !stalled &&
+    ["CHAIN_PENDING", "SIGNING", "BROADCAST_UNKNOWN"].includes(job.state) &&
+    !p?.unknownRetry?.exhausted &&
+    job.nextAttemptAt &&
+    Date.parse(job.nextAttemptAt) > Date.now() &&
+    (!feedback || feedback.code === job.reason)
+  )
+    return {
+      title: "รอเครือข่ายพร้อม",
+      message:
+        "เครือข่ายจำกัดคำขอชั่วคราว เปิดหน้านี้ไว้ ระบบจะตรวจรายการเดิมต่อเอง",
+      phase: 1,
+      working: true,
+    };
+  if (
     feedback &&
     feedback.code !== "PUBLIC_ASSET_READBACK_PENDING" &&
-    feedback.code !== "BROADCAST_RESULT_UNKNOWN"
+    feedback.code !== "BROADCAST_RESULT_UNKNOWN" &&
+    !(
+      ["CHAIN_PENDING", "SIGNING", "BROADCAST_UNKNOWN"].includes(job.state) &&
+      ["RPC_RATE_LIMITED", "SIGNED_AWAITING_BROADCAST"].includes(feedback.code)
+    )
   )
     return diagnosis(job, feedback, phase);
   if (stalled)
@@ -284,7 +303,7 @@ function describe({
     };
   const unknown =
     job.state === "BROADCAST_UNKNOWN" ||
-    (job.state === "CHAIN_PENDING" && !!p?.unknownRetry);
+    (["CHAIN_PENDING", "SIGNING"].includes(job.state) && !!p?.unknownRetry);
   const files =
     job.state === "RECOVERY_REQUIRED" &&
     job.reason === "PUBLIC_ASSET_READBACK_PENDING" &&
@@ -446,6 +465,11 @@ export function EditProof(props: Props) {
   const display = describe(props);
   const complete = job.state === "COMPLETED";
   const [now, setNow] = useState(() => Date.now());
+  const waitSeconds =
+    job.nextAttemptAt && display.action === "resume"
+      ? Math.max(0, Math.ceil((Date.parse(job.nextAttemptAt) - now) / 1000))
+      : 0;
+  const cooling = waitSeconds > 0;
   const [copyResult, setCopyResult] = useState<{
     body: string;
     status: "copied" | "manual";
@@ -464,11 +488,11 @@ export function EditProof(props: Props) {
     display.action === "resume" &&
     !["CANCELLED", "COMPLETED"].includes(job.state);
   useEffect(() => {
-    if (!working) return;
+    if (!working && !cooling) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [working]);
+  }, [working, cooling]);
   const reportBody = [
     "หน้า: แก้ไขควาย",
     `operationId: ${job.id}`,
@@ -710,13 +734,16 @@ export function EditProof(props: Props) {
               type="button"
               className={ctaClass}
               disabled={
-                display.action !== "support" &&
-                display.action !== "login" &&
-                busy
+                cooling ||
+                (display.action !== "support" &&
+                  display.action !== "login" &&
+                  busy)
               }
               onClick={() => void primary()}
             >
-              {display.button}
+              {cooling
+                ? "รอเครือข่าย " + waitSeconds + " วินาที"
+                : display.button}
             </button>
           )}
           {showCancel && (
