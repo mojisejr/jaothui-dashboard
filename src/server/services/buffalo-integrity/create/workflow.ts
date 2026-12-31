@@ -228,25 +228,19 @@ export class BuffaloCreateWorkflow {
       where: { microchip: intent.microchip },
     });
     if (duplicate) throw new IntegrityError("MICROCHIP_ALREADY_BOUND");
-    const mapped = await this.chain.read(
-      this.chain.domain.manager,
-      managerAbi as Abi,
-      "microchipToTokenId",
-      [intent.microchip],
-    );
+    const [mapped, owner, role] = await Promise.all([
+      this.chain.read(
+        this.chain.domain.manager,
+        managerAbi as Abi,
+        "microchipToTokenId",
+        [intent.microchip],
+      ),
+      this.chain.read(this.chain.domain.nft, nftAbi as Abi, "owner"),
+      this.chain.read(this.chain.domain.manager, managerAbi as Abi, "ADMIN"),
+    ]);
     if (mapped !== 0n) throw new IntegrityError("MICROCHIP_ALREADY_BOUND");
-    const owner = await this.chain.read(
-      this.chain.domain.nft,
-      nftAbi as Abi,
-      "owner",
-    );
     if (String(owner).toLowerCase() !== this.chain.sender.toLowerCase())
       throw new IntegrityError("NFT_OWNER_PERMISSION_REQUIRED");
-    const role = await this.chain.read(
-      this.chain.domain.manager,
-      managerAbi as Abi,
-      "ADMIN",
-    );
     if (
       !(await this.chain.read(
         this.chain.domain.manager,
@@ -730,12 +724,16 @@ export class BuffaloCreateWorkflow {
       "application/json",
     );
     // Public consumers must see the owned assets before a new Pedigree becomes visible.
-    for (const [key, bytes] of [
-      [`buffalo/${token}.jpg`, image],
-      [`json/${token}.json`, final.bytes],
-    ] as const) {
-      await verifyPublicAsset(this.storage, key, contentHash(bytes));
-    }
+    await Promise.all(
+      (
+        [
+          [`buffalo/${token}.jpg`, image],
+          [`json/${token}.json`, final.bytes],
+        ] as const
+      ).map(([key, bytes]) =>
+        verifyPublicAsset(this.storage, key, contentHash(bytes)),
+      ),
+    );
     const projection = intentToDatabase(
       intent,
       BigInt(token),
@@ -888,7 +886,7 @@ export class BuffaloCreateWorkflow {
     includeProgress = true,
   ) {
     const op = await this.drafts.operations.get(id, owner);
-    const status = await engine.status(id, owner);
+    const status = await engine.status(id, owner, op);
     return createView(
       op,
       status,

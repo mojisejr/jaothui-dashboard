@@ -140,13 +140,11 @@ function configuredChainPorts(
   ];
   async function isolated() {
     if (checkpoint) {
-      const block = await publicClient.getBlock({
-        blockNumber: BigInt(checkpoint.number),
-      });
-      if (
-        block.hash !== checkpoint.hash ||
-        (await publicClient.getChainId()) !== config.domain.chainId
-      )
+      const [block, chainId] = await Promise.all([
+        publicClient.getBlock({ blockNumber: BigInt(checkpoint.number) }),
+        publicClient.getChainId(),
+      ]);
+      if (block.hash !== checkpoint.hash || chainId !== config.domain.chainId)
         throw new IntegrityError("PRODUCTION_NETWORK_MISMATCH");
     } else {
       const response = await fetch(rpc, {
@@ -170,11 +168,15 @@ function configuredChainPorts(
       )
         throw new IntegrityError("NOT_ISOLATED_ANVIL");
     }
-    for (const contract of allowed) {
-      const code = await publicClient.getCode({ address: contract as Address });
-      if (!code || keccak256(code) !== config.codeHashes[contract])
-        throw new IntegrityError("DEPLOYED_CODE_CHANGED");
-    }
+    await Promise.all(
+      allowed.map(async (contract) => {
+        const code = await publicClient.getCode({
+          address: contract as Address,
+        });
+        if (!code || keccak256(code) !== config.codeHashes[contract])
+          throw new IntegrityError("DEPLOYED_CODE_CHANGED");
+      }),
+    );
   }
   return {
     async prepare(operation) {
@@ -247,8 +249,10 @@ function configuredChainPorts(
         data: step.expected.data as Hex,
         value: BigInt(step.expected.value),
       };
-      const estimate = await publicClient.estimateGas(call);
-      const gasPrice = await publicClient.getGasPrice();
+      const [estimate, gasPrice] = await Promise.all([
+        publicClient.estimateGas(call),
+        publicClient.getGasPrice(),
+      ]);
       const configured = BigInt(config.maxFeeWei);
       const approved = BigInt(operation.plan.maxFeeWei);
       const gas = gasLimit(
@@ -346,22 +350,23 @@ function configuredChainPorts(
     },
     async verifyEffects(operation, step, receipt): Promise<EffectProof> {
       await isolated();
-      const transaction = await publicClient.getTransaction({
-        hash: receipt.transactionHash as Hex,
-      });
+      const [transaction, rawReceipt, canonicalBlock] = await Promise.all([
+        publicClient.getTransaction({ hash: receipt.transactionHash as Hex }),
+        publicClient.getTransactionReceipt({
+          hash: receipt.transactionHash as Hex,
+        }),
+        publicClient.getBlock({ blockNumber: BigInt(receipt.blockNumber) }),
+      ]);
       await assertReceiptTransaction(
         transaction,
         step,
         receipt.transactionHash,
         operation.plan,
       );
-      const rawReceipt = await publicClient.getTransactionReceipt({
-        hash: receipt.transactionHash as Hex,
-      });
-      const canonicalBlock = await publicClient.getBlock({
-        blockNumber: BigInt(receipt.blockNumber),
-      });
       if (
+        rawReceipt.transactionHash.toLowerCase() !==
+          receipt.transactionHash.toLowerCase() ||
+        rawReceipt.blockNumber !== BigInt(receipt.blockNumber) ||
         canonicalBlock.hash !== receipt.blockHash ||
         rawReceipt.blockHash !== receipt.blockHash ||
         rawReceipt.status !== "success"

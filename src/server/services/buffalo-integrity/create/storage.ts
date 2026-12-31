@@ -1,4 +1,4 @@
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { mkdir, readFile, writeFile, rename } from "fs/promises";
 import { dirname, resolve, sep } from "path";
@@ -91,6 +91,42 @@ export function localAssetStorage(
       }
     },
   };
+}
+/** Authenticated reads of replaceable aliases must see the current object.
+ * Supabase's download path differs from the public URL. Scope revalidation to
+ * that route only and never change signed requests or any upload. */
+export function freshAliasFetch(
+  storageUrl: string,
+  bucket: string,
+): typeof fetch {
+  const root = new URL(storageUrl);
+  const prefix =
+    root.pathname.replace(/\/$/, "") + "/storage/v1/object/" + bucket + "/";
+  const send = (input: RequestInfo | URL, init?: RequestInit) => {
+    if (
+      typeof input === "string" &&
+      (init?.method ?? "GET").toUpperCase() === "GET"
+    ) {
+      const url = new URL(input);
+      if (
+        url.origin === root.origin &&
+        !url.search &&
+        url.pathname.startsWith(prefix) &&
+        /^(?:buffalo\/[1-9]\d*\.jpg|json\/[1-9]\d*\.json)$/.test(
+          url.pathname.slice(prefix.length),
+        )
+      ) {
+        url.searchParams.set("cacheNonce", randomUUID());
+        return fetch(url.href, {
+          ...init,
+          cache: "no-store",
+          redirect: "error",
+        });
+      }
+    }
+    return fetch(input, init);
+  };
+  return Object.assign(send, fetch);
 }
 /** Server credentials are injected; this adapter never imports NEXT_PUBLIC browser credentials. */
 export function supabaseAssetStorage(

@@ -108,13 +108,21 @@ export class OperationEngine {
   ) {
     return this.repository.create(owner, key, intent, domain);
   }
-  async status(id: string, owner: string) {
-    const operation = await this.repository.get(id, owner);
+  async status(id: string, owner: string, known?: Operation) {
+    const operation =
+      known?.id === id && known.owner === owner
+        ? known
+        : await this.repository.get(id, owner);
     bindOperationId(operation.id);
     const steps = await this.repository.steps(id);
+    const waiting =
+      operation.state === "READY" && operation.reason === "WALLET_QUEUE_BUSY"
+        ? steps.find((step) => step.state === "RESERVED" && !step.signedBytes)
+        : undefined;
     return operationStatus(
       operation,
       steps.map((step) => ({ ...step, hasSignedBytes: !!step.signedBytes })),
+      waiting ? await this.repository.queueAhead?.(waiting) : undefined,
     );
   }
 
@@ -134,6 +142,10 @@ export class OperationEngine {
     }
   }
   async prepare(id: string, owner: string, expectedVersion: number) {
+    await this.prepareOnly(id, owner, expectedVersion);
+    return this.status(id, owner);
+  }
+  async prepareOnly(id: string, owner: string, expectedVersion: number) {
     await this.withClaim(id, owner, async (claim, operation) => {
       if (operation.state !== "DRAFT" || operation.version !== expectedVersion)
         throw new IntegrityError("STALE_DRAFT_REVISION");
@@ -149,7 +161,6 @@ export class OperationEngine {
       assertPlan(plan, operation);
       await this.repository.ready(claim, plan);
     });
-    return this.status(id, owner);
   }
   async cancel(id: string, owner: string) {
     await this.withClaim(id, owner, async (claim) =>
@@ -227,7 +238,11 @@ export class OperationEngine {
         await this.repository.setState(claim, "AWAITING_METADATA_ACTION");
     });
   }
-  async advance(
+  async advance(...args: Parameters<OperationEngine["advanceOnly"]>) {
+    await this.advanceOnly(...args);
+    return this.status(args[0], args[1]);
+  }
+  async advanceOnly(
     id: string,
     owner: string,
     action: "mint" | "metadata" | "resume",
@@ -383,7 +398,6 @@ export class OperationEngine {
         }
       }
     });
-    return this.status(id, owner);
   }
   /** Operator review only reconciles the existing mined receipt. It cannot
    * sign, rebroadcast, select a new step, or publish business data. */
@@ -488,11 +502,21 @@ export class OperationEngine {
       steps.some((step) => step.expected.effects.length > 16)
     )
       throw new IntegrityError("OPERATION_BOUND_EXCEEDED");
+    let current = steps.find((step) => step.state !== "CONFIRMED");
+    // A positive position is only a wait hint. Zero or an expired ticket still
+    // requires fresh prerequisite proofs and an atomic wallet acquisition.
+    if (
+      operation.state === "READY" &&
+      operation.reason === "WALLET_QUEUE_BUSY" &&
+      current?.state === "RESERVED" &&
+      !current.signedBytes &&
+      ((await this.repository.queueAhead?.(current, claim)) ?? 0) > 0
+    )
+      return;
     // Re-check canonicality/effects for every confirmed prerequisite before another irreversible action or publication.
     for (const previous of steps.filter((step) => step.state === "CONFIRMED")) {
       if (!(await this.reconcile(claim, operation, previous, deadline))) return;
     }
-    let current = steps.find((step) => step.state !== "CONFIRMED");
     if (!current) {
       operation = await this.repository.get(claim.id, claim.owner);
       const spec = await this.io(deadline, () =>
@@ -724,7 +748,23 @@ export class OperationEngine {
     const proof = await this.io(deadline, () =>
       this.chain.verifyEffects(operation, current, receipt),
     );
-    await this.repository.markStep(claim, current, "CONFIRMED", receipt, proof);
+    // The verifier always runs. Only omit the duplicate journal mutation.
+    // Keep wallet cleanup separate for a crash after the first durable proof.
+    if (
+      current.state !== "CONFIRMED" ||
+      !current.receipt ||
+      current.proof == null ||
+      payloadHash(current.receipt) !== payloadHash(receipt) ||
+      payloadHash(current.proof) !== payloadHash(proof.details) ||
+      (proof.actualToken && proof.actualToken !== operation.actualToken)
+    )
+      await this.repository.markStep(
+        claim,
+        current,
+        "CONFIRMED",
+        receipt,
+        proof,
+      );
     await this.repository.releaseWallet(claim, current);
     return true;
   }

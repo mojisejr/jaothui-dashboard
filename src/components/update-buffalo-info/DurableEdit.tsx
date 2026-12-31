@@ -1,4 +1,8 @@
 import Image from "next/image";
+import {
+  keepCurrent,
+  observationDelay,
+} from "../buffalo-feedback/durableProgress";
 import { useOperationContinuation } from "../buffalo-feedback/useOperationContinuation";
 import { EditProof } from "./EditStatus";
 export { EditProof } from "./EditStatus";
@@ -59,6 +63,7 @@ const fields: EditField[] = [
   "parents",
 ];
 const running = (job: Job) =>
+  job.reason !== "INTEGRITY_WRITES_PAUSED" &&
   ![
     "DRAFT",
     "COMPLETED",
@@ -105,7 +110,7 @@ function pollStatus(job: Job | null) {
       (!!retry && !retry.exhausted)
     );
   }
-  return running(job) || preparingElsewhere(job);
+  return preparingElsewhere(job) || job.reason === "INTEGRITY_WRITES_PAUSED";
 }
 function initial(detail: IMetadata, field: EditField) {
   return field === "parents"
@@ -186,9 +191,11 @@ export default function DurableEdit({
         : undefined;
   const retryDue = retry?.nextAt ?? null;
   // Re-rendering a poll snapshot must not restart a backoff interval.
+  const cadence = observationDelay(job, 1500);
   const autoDelay = React.useMemo(
-    () => (retryDue ? Math.max(250, Date.parse(retryDue) - Date.now()) : 1500),
-    [retryDue],
+    () =>
+      retryDue ? Math.max(250, Date.parse(retryDue) - Date.now()) : cadence,
+    [retryDue, cadence],
   );
   const preparing = preparingElsewhere(job);
   const autoContinuing =
@@ -233,11 +240,7 @@ export default function DurableEdit({
     if (view.data)
       setJob((previous) => {
         // A stale query for a different cow/operation must never take over.
-        if (
-          previous &&
-          (previous.id !== view.data.id || previous.version > view.data.version)
-        )
-          return previous;
+        if (previous && keepCurrent(previous, view.data)) return previous;
         if (dismissed.current.has(view.data.id)) return previous;
         const matchesSaved =
           restoreId === view.data.id && view.data.microchip === chip;
@@ -362,6 +365,11 @@ export default function DurableEdit({
       setBusy(false);
     }
   }
+  function applyProgress(incoming: Job) {
+    setJob((current) =>
+      current && !keepCurrent(current, incoming) ? incoming : current,
+    );
+  }
   async function advanceEdit(current: Job, requested?: RetryMode) {
     try {
       return await advance.mutateAsync({
@@ -402,6 +410,7 @@ export default function DurableEdit({
   async function resume(automatic = false) {
     if (
       !job ||
+      (automatic && !autoContinuing) ||
       preparing ||
       (mode && (!automatic || !retry || retry.exhausted))
     )
@@ -419,7 +428,7 @@ export default function DurableEdit({
         setJob(latest);
         return;
       }
-      setJob(await advanceEdit(latest, mode ?? undefined));
+      applyProgress(await advanceEdit(latest, mode ?? undefined));
     });
   }
   useOperationContinuation({
@@ -617,8 +626,9 @@ export default function DurableEdit({
       dialog.current?.close();
       setField(null);
       next = await prepare.mutateAsync({ id: next.id, version: next.version });
-      setJob(next);
-      if (next.state === "READY") setJob(await advanceEdit(next));
+      applyProgress(next);
+      if (next.state === "READY" && running(next))
+        applyProgress(await advanceEdit(next));
     });
   }
   const utils = api.useUtils();
@@ -650,7 +660,7 @@ export default function DurableEdit({
         await details.refetch();
         return;
       }
-      if (job) setJob(await apiView(job.id));
+      if (job) applyProgress(await apiView(job.id));
     });
   }
   const blocked =

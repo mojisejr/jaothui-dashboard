@@ -606,3 +606,83 @@ test.each([
   expect(c.chain.sign).not.toHaveBeenCalled();
   expect(c.chain.broadcast).not.toHaveBeenCalled();
 });
+
+test("confirmed prerequisites are checked again without journaling the same evidence", async () => {
+  const c = await setup();
+  await mintConfirmed(c);
+  const mark = jest.spyOn(c.repo, "markStep");
+  const release = jest.spyOn(c.repo, "releaseWallet");
+  c.chain.observe.mockClear();
+  c.chain.verifyEffects.mockClear();
+  await c.engine.advance(c.id, c.owner, "metadata");
+  const mint = (await c.repo.steps(c.id))[0]!;
+  expect(c.chain.observe).toHaveBeenCalledWith(mint);
+  expect(c.chain.verifyEffects).toHaveBeenCalledWith(
+    expect.anything(),
+    mint,
+    mint.receipt,
+  );
+  expect(mark.mock.calls.map((call) => call[2])).toEqual(["PENDING"]);
+  // A previous process could have stopped after markStep and before releasing.
+  expect(release).toHaveBeenCalledWith(expect.anything(), mint);
+});
+
+test("queue retries stay on one revision and do no RPC until the wallet is available", async () => {
+  const c = await setup();
+  await mintConfirmed(c);
+  const wallet = jest.spyOn(c.repo, "wallet").mockResolvedValueOnce(null);
+  c.repo.queueAhead = jest.fn(async () => 2);
+  const queued = await c.engine.advance(c.id, c.owner, "metadata");
+  expect(queued).toMatchObject({
+    state: "READY",
+    reason: "WALLET_QUEUE_BUSY",
+    queueAhead: 2,
+  });
+  c.chain.observe.mockClear();
+  c.chain.nonce.mockClear();
+  const stillQueued = await c.engine.advance(
+    c.id,
+    c.owner,
+    "resume",
+    queued.version,
+  );
+  expect(stillQueued).toMatchObject({
+    state: queued.state,
+    version: queued.version,
+    queueAhead: 2,
+    steps: queued.steps,
+  });
+  expect(wallet).toHaveBeenCalledTimes(1);
+  expect(c.chain.observe).not.toHaveBeenCalled();
+  expect(c.chain.nonce).not.toHaveBeenCalled();
+  c.repo.queueAhead = jest.fn(async () => 0);
+  const pending = await c.engine.advance(
+    c.id,
+    c.owner,
+    "resume",
+    queued.version,
+  );
+  expect(pending.state).toBe("CHAIN_PENDING");
+  expect(pending).not.toHaveProperty("queueAhead");
+  expect(c.chain.observe).toHaveBeenCalledTimes(1);
+  expect(c.chain.sign).toHaveBeenCalledTimes(2);
+});
+
+test("mutation-only and known status reads avoid redundant reads and never trust a different owner or ID", async () => {
+  const c = await setup();
+  const status = jest.spyOn(c.engine, "status");
+  await c.engine.advanceOnly(c.id, c.owner, "mint");
+  expect(status).not.toHaveBeenCalled();
+  const known = await c.repo.get(c.id, c.owner);
+  const get = jest.spyOn(c.repo, "get");
+  expect((await c.engine.status(c.id, c.owner, known)).state).toBe(
+    "CHAIN_PENDING",
+  );
+  expect(get).not.toHaveBeenCalled();
+  await expect(c.engine.status(c.id, "other", known)).rejects.toThrow(
+    "OPERATION_NOT_FOUND",
+  );
+  await expect(c.engine.status("other", c.owner, known)).rejects.toThrow(
+    "OPERATION_NOT_FOUND",
+  );
+});

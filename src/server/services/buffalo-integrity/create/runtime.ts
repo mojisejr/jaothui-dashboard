@@ -26,6 +26,7 @@ import {
 } from "../release/config";
 import { DraftStore } from "./drafts";
 import {
+  freshAliasFetch,
   localAssetStorage,
   supabaseAssetStorage,
   type AssetStorage,
@@ -101,6 +102,12 @@ export function getCreateRuntime(): CreateRuntime {
             process.env.NEXT_PUBLIC_supabase_key!,
             {
               global: {
+                fetch: freshAliasFetch(
+                  production
+                    ? selection.value.storageUrl
+                    : isolated!.storageUrl!,
+                  "slipstorage",
+                ),
                 headers: {
                   Authorization: `Bearer ${production ? selection.value.storageJwt : isolated!.storageJwt!}`,
                 },
