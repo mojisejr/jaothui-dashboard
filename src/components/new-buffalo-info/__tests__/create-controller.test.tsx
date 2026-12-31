@@ -283,3 +283,21 @@ test("same-version mutation exhaustion survives a stale poll without another adv
   await tick(10000);
   expect(mockAdvance).toHaveBeenCalledTimes(1);
 });
+
+test("an already broadcast mint waits one block, then only resumes the same operation", async () => {
+  const step = { kind: "mint", state: "PENDING", hash: "0xmint" };
+  mockJob = { ...base, state: "CHAIN_PENDING", steps: [step] };
+  mockAdvance.mockImplementation(() => new Promise(() => undefined));
+  const page = renderHook(useCreateController);
+  await tick(2000);
+  mockJob = { ...mockJob };
+  page.rerender();
+  await tick(1419);
+  expect(mockAdvance).not.toHaveBeenCalled();
+  await tick(1);
+  expect(mockAdvance.mock.calls).toEqual([
+    [{ id, version: 2, action: "resume" }],
+  ]);
+  await tick(15000);
+  expect(mockAdvance).toHaveBeenCalledTimes(1);
+});

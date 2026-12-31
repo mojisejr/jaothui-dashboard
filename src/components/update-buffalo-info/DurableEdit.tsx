@@ -1,5 +1,8 @@
 import Image from "next/image";
-import { keepCurrent } from "../buffalo-feedback/durableProgress";
+import {
+  keepCurrent,
+  observationDelay,
+} from "../buffalo-feedback/durableProgress";
 import { useOperationContinuation } from "../buffalo-feedback/useOperationContinuation";
 import { EditProof } from "./EditStatus";
 export { EditProof } from "./EditStatus";
@@ -188,9 +191,11 @@ export default function DurableEdit({
         : undefined;
   const retryDue = retry?.nextAt ?? null;
   // Re-rendering a poll snapshot must not restart a backoff interval.
+  const cadence = observationDelay(job, 1500);
   const autoDelay = React.useMemo(
-    () => (retryDue ? Math.max(250, Date.parse(retryDue) - Date.now()) : 1500),
-    [retryDue],
+    () =>
+      retryDue ? Math.max(250, Date.parse(retryDue) - Date.now()) : cadence,
+    [retryDue, cadence],
   );
   const preparing = preparingElsewhere(job);
   const autoContinuing =

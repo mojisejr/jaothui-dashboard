@@ -1,7 +1,10 @@
 import { retryInventory, inventoryRetryDelay } from "./inventoryRecovery";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, type RouterOutputs } from "~/utils/api";
-import { keepCurrent } from "../buffalo-feedback/durableProgress";
+import {
+  keepCurrent,
+  observationDelay,
+} from "../buffalo-feedback/durableProgress";
 import { useOperationContinuation } from "../buffalo-feedback/useOperationContinuation";
 import {
   draftFields,
@@ -234,10 +237,13 @@ export function useCreateController() {
   const due = retry?.nextAt;
   const failureCount = failures?.key === evidence ? (failures?.count ?? 0) : 0;
   const automationStopped = failureCount >= transportLimit;
+  const cadence = observationDelay(job, 2000);
   const delay = useMemo(() => {
-    const scheduled = due ? Math.max(250, Date.parse(due) - Date.now()) : 2000;
+    const scheduled = due
+      ? Math.max(250, Date.parse(due) - Date.now())
+      : cadence;
     return failureCount ? Math.max(scheduled, 5000 * failureCount) : scheduled;
-  }, [due, failureCount]);
+  }, [due, failureCount, cadence]);
   const autoContinuing =
     !!next &&
     !authLost &&

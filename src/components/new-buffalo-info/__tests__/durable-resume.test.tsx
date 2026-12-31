@@ -569,7 +569,11 @@ test("a queue heartbeat refreshes rank without a version bump and stops for regi
     render(<DurableCreate />);
     expect(screen.getByText(/มี 3 รายการก่อนหน้า/)).toBeInTheDocument();
     await act(async () => {
-      await jest.advanceTimersByTimeAsync(2100);
+      await jest.advanceTimersByTimeAsync(5299);
+    });
+    expect(mockAdvance).not.toHaveBeenCalled();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1);
     });
     expect(screen.getByText(/อยู่หน้าคิวแล้ว/)).toBeInTheDocument();
     await act(async () => {

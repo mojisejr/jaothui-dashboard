@@ -40,3 +40,24 @@ export function walletQueue(job: Job) {
       "เปิดหน้านี้ไว้ ระบบจะทำรายการเดิมต่ออัตโนมัติเมื่อกระเป๋าพร้อม",
   };
 }
+
+// Only slow down routine observation. Recovery deadlines come from the server.
+// The queue cap leaves room for another heartbeat inside the 15 s ticket TTL.
+export function observationDelay(
+  job: Job | null | undefined,
+  fallback: number,
+) {
+  if (
+    job?.state === "CHAIN_PENDING" &&
+    !job.reason &&
+    !job.progress?.unknownRetry
+  ) {
+    const step = job.steps.at(-1);
+    if (step?.state === "PENDING" && step.hash) return 3420;
+  }
+  if (job?.state === "READY" && job.reason === "WALLET_QUEUE_BUSY") {
+    const ahead = job.queueAhead ?? 0;
+    if (ahead > 1) return Math.min(6000, 1500 + (ahead - 1) * 1900);
+  }
+  return fallback;
+}

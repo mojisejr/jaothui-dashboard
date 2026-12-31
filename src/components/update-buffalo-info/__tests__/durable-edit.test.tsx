@@ -171,7 +171,11 @@ test.each(["pending", "stale", "other", "unsigned", "unauthorized"])(
         scenario === "unauthorized" ? 0 : 1,
       );
       await act(async () => {
-        jest.advanceTimersByTime(1600);
+        jest.advanceTimersByTime(3419);
+      });
+      expect(mockAdvance).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
       });
       expect(mockAdvance).toHaveBeenCalledTimes(scenario === "pending" ? 2 : 1);
       if (scenario === "pending")
@@ -953,7 +957,11 @@ test("a queued DNA restore shows its position and a newer view wins over a late 
     ).toHaveTextContent("คืนข้อมูล DNA");
     expect(screen.getByText(/มี 2 รายการก่อนหน้า/)).toBeInTheDocument();
     await act(async () => {
-      jest.advanceTimersByTime(2100);
+      jest.advanceTimersByTime(3399);
+    });
+    expect(mockAdvance).not.toHaveBeenCalled();
+    await act(async () => {
+      jest.advanceTimersByTime(1);
     });
     expect(mockAdvance).toHaveBeenCalledTimes(1);
     mockView = { ...baseJob, state: "CHAIN_STEPS", version: 6 };
@@ -969,6 +977,37 @@ test("a queued DNA restore shows its position and a newer view wins over a late 
       id: baseJob.id,
       version: 6,
     });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("confirmed earlier steps never accelerate the pending URI receipt check", async () => {
+  jest.useFakeTimers();
+  try {
+    const job = {
+      ...baseJob,
+      state: "CHAIN_PENDING",
+      version: 9,
+      steps: [
+        { kind: "setter", state: "CONFIRMED", hash: "0xsetter" },
+        { kind: "uri", state: "PENDING", hash: "0xuri" },
+      ],
+    };
+    mockJobs = [job];
+    mockView = job;
+    mockAdvance
+      .mockReset()
+      .mockImplementation(() => new Promise(() => undefined));
+    render(<DurableEdit />);
+    await act(async () => {
+      jest.advanceTimersByTime(3419);
+    });
+    expect(mockAdvance).not.toHaveBeenCalled();
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(mockAdvance.mock.calls).toEqual([[{ id: job.id, version: 9 }]]);
   } finally {
     jest.useRealTimers();
   }
