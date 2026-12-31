@@ -101,3 +101,27 @@ test("a reserved mint resumes once after the wallet becomes available, and an un
   await advance("metadata");
   expect(chain.sign).toHaveBeenCalledTimes(2);
 });
+
+test("explicit create mint recovery opens only an observation window without changing edits", () => {
+  const rows = [
+    row("SIGNED_BEFORE_BROADCAST", 1000, "mint"),
+    row("BROADCAST_UNKNOWN", 2000),
+    ...[7000, 22000, 52000, 112000].map((ms) =>
+      row("CREATE_RECONCILE_ATTEMPT", ms),
+    ),
+  ];
+  expect(journalRetry(rows, "autoReconcile", 500000, "CREATE")?.exhausted).toBe(
+    true,
+  );
+  rows.push(row("CREATE_MINT_RECOVERY", 500000));
+  expect(journalRetry(rows, "autoReconcile", 500001, "CREATE")).toMatchObject({
+    exhausted: false,
+    attempts: 0,
+    nextAt: new Date(505000).toISOString(),
+  });
+  expect(journalRetry(rows, "autoReconcile", 500001, "EDIT")?.exhausted).toBe(
+    true,
+  );
+  rows.push(row("SIGNED_BEFORE_BROADCAST", 510000, "uri"));
+  expect(journalRetry(rows, "autoReconcile", 510001, "CREATE")).toBeNull();
+});

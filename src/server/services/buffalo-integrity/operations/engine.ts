@@ -157,6 +157,76 @@ export class OperationEngine {
     );
     return this.status(id, owner);
   }
+  // Manual recovery is deliberately separate from advance: it can never
+  // create a step, select a new nonce, sign, or approve registration.
+  async recoverSignedMint(
+    id: string,
+    owner: string,
+    expectedVersion: number,
+    authorize: (op: Operation) => Promise<boolean>,
+  ) {
+    await this.withClaim(id, owner, async (claim, op) => {
+      if (op.version !== expectedVersion)
+        throw new IntegrityError("STALE_OPERATION_REVISION");
+      if (
+        op.intent.kind !== "create" ||
+        op.state !== "BROADCAST_UNKNOWN" ||
+        op.reason !== "BROADCAST_RESULT_UNKNOWN" ||
+        op.actualToken !== null ||
+        !op.plan ||
+        isDatabaseRepairPlan(op.plan)
+      )
+        throw new IntegrityError("INVALID_OPERATION_STAGE");
+      const steps = await this.repository.steps(id);
+      const step = steps[0];
+      assertPlan(op.plan, op);
+      if (
+        steps.length !== 1 ||
+        !step ||
+        step.kind !== "mint" ||
+        step.ordinal !== 0 ||
+        step.operationId !== id ||
+        step.state !== "UNKNOWN" ||
+        step.nonce === null ||
+        !Number.isSafeInteger(Number(step.nonce)) ||
+        !step.signedBytes ||
+        !step.hash ||
+        !step.envelope ||
+        step.receipt !== null ||
+        step.proof !== null ||
+        step.chainId !== op.plan.domain.chainId ||
+        step.sender.toLowerCase() !== op.plan.sender.toLowerCase() ||
+        step.calldataHash !== payloadHash(step.expected.data)
+      )
+        throw new IntegrityError("INVALID_OPERATION_STAGE");
+      const planned = await this.chain.nextStep(op, []);
+      if (
+        planned?.kind !== "mint" ||
+        payloadHash(planned.call) !== payloadHash(step.expected)
+      )
+        throw new IntegrityError("STEP_INTENT_CONFLICT");
+      await verifySignedEnvelope(
+        step,
+        { hash: step.hash, bytes: step.signedBytes, envelope: step.envelope },
+        Number(step.nonce),
+        op.plan,
+      );
+      if (!(await authorize(op)))
+        throw new IntegrityError("INVALID_OPERATION_STAGE");
+      if (
+        await this.reconcile(
+          claim,
+          op,
+          step,
+          this.budget.now() + this.budget.milliseconds,
+          false,
+          false,
+          true,
+        )
+      )
+        await this.repository.setState(claim, "AWAITING_METADATA_ACTION");
+    });
+  }
   async advance(
     id: string,
     owner: string,
@@ -565,6 +635,7 @@ export class OperationEngine {
     deadline: number,
     reviewOnly = false,
     observeOnly = false,
+    manualMint = false,
   ): Promise<boolean> {
     const observation = await this.io(deadline, () =>
       this.chain.observe(current),
@@ -588,6 +659,16 @@ export class OperationEngine {
     if (observation.state === "missing") {
       if (current.nonce === null)
         throw new IntegrityError("MISSING_DURABLE_NONCE");
+      if (manualMint) {
+        if (
+          observation.latestNonce !== Number(current.nonce) ||
+          observation.pendingNonce !== Number(current.nonce)
+        )
+          throw new IntegrityError("UNMANAGED_PENDING_NONCE");
+        // assertBroadcast requires the original wallet reservation and live fence.
+        await this.broadcast(claim, current, deadline);
+        return false;
+      }
       if (observation.latestNonce > Number(current.nonce)) {
         await this.repository.markStep(claim, current, "REVIEW");
         throw new IntegrityError("NONCE_CONSUMED_BY_UNKNOWN_TRANSACTION");

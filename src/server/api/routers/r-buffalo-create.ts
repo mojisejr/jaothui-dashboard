@@ -82,7 +82,7 @@ export function createBuffaloCreateRouter(
       .input(
         version
           .extend({
-            action: z.enum(["mint", "metadata", "resume"]),
+            action: z.enum(["mint", "metadata", "resume", "recoverMint"]),
             mode: z.enum(["autoPublication", "autoReconcile"]).optional(),
           })
           .strict(),
@@ -90,13 +90,23 @@ export function createBuffaloCreateRouter(
       .mutation(({ input }) =>
         safe(async () => {
           const runtime = runtimeFactory();
-          await runtime.engine.advance(
-            input.id,
-            sharedAccount(),
-            input.action,
-            input.version,
-            (op) => runtime.workflow.recoveryDecision(op, input.mode),
-          );
+          if (input.action === "recoverMint") {
+            if (input.mode) throw new Error("INVALID_OPERATION_STAGE");
+            runtime.assertCanStart?.();
+            await runtime.engine.recoverSignedMint(
+              input.id,
+              sharedAccount(),
+              input.version,
+              (op) => runtime.workflow.authorizeMintRecovery(op),
+            );
+          } else
+            await runtime.engine.advance(
+              input.id,
+              sharedAccount(),
+              input.action,
+              input.version,
+              (op) => runtime.workflow.recoveryDecision(op, input.mode),
+            );
           return runtime.workflow.view(
             input.id,
             sharedAccount(),
