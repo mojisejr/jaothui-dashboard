@@ -229,8 +229,11 @@ export function useCreateController() {
     !list.error &&
     (!automaticMode || (!!retry && !retry.exhausted)) &&
     !automationStopped;
-  async function action(action: "mint" | "metadata" | "resume") {
+  async function action(
+    action: "mint" | "metadata" | "resume" | "recoverMint",
+  ) {
     if (!job || !!view.error || !!list.error || authLost) return;
+    if (action === "recoverMint" && !job.canRecoverMint) return;
     // Explicit gestures can only advance the corresponding unclaimed gate.
     if (
       action === "mint" &&

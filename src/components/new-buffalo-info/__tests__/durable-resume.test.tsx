@@ -482,3 +482,31 @@ test("gas stopped mint offers a single explicit retry on the original record", a
   });
   expect(mockCreate).not.toHaveBeenCalled();
 });
+
+test("exhausted unknown mint recovers only on explicit click, without creating or minting again", async () => {
+  const lost = {
+    ...job,
+    state: "BROADCAST_UNKNOWN",
+    actualToken: null,
+    canRecoverMint: true,
+    reason: "BROADCAST_RESULT_UNKNOWN",
+    steps: [{ kind: "mint", state: "UNKNOWN", hash: "0x123", receipt: null }],
+    progress: {
+      phases: [1000, null, null],
+      unknownRetry: { exhausted: true, attempts: 4, nextAt: null },
+    },
+  };
+  mockList = { data: [lost], isPending: false };
+  mockAdvance.mockImplementation(() => new Promise(() => undefined));
+  render(<DurableCreate />);
+  const button = await screen.findByRole("button", {
+    name: "ตรวจและกู้ธุรกรรมเดิม",
+  });
+  expect(mockAdvance).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(mockAdvance.mock.calls).toEqual([
+    [{ id: job.id, version: job.version, action: "recoverMint" }],
+  ]);
+  expect(mockCreate).not.toHaveBeenCalled();
+});
