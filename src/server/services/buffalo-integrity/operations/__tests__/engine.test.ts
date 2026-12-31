@@ -171,7 +171,7 @@ test("out-of-order API stage rejects without consuming a nonce or signing", asyn
   expect(c.chain.sign).not.toHaveBeenCalled();
   expect(c.chain.nonce).not.toHaveBeenCalled();
 });
-test("crash before send rebroadcasts exact recorded bytes without signing again", async () => {
+test("unknown send never rebroadcasts on restart even without a recovery callback", async () => {
   const c = await setup();
   c.chain.broadcast.mockRejectedValueOnce(new Error("network lost"));
   expect((await c.engine.advance(c.id, c.owner, "mint")).state).toBe(
@@ -184,12 +184,10 @@ test("crash before send rebroadcasts exact recorded bytes without signing again"
   });
   const restarted = new OperationEngine(c.repo, c.chain);
   expect((await restarted.advance(c.id, c.owner, "resume")).state).toBe(
-    "CHAIN_PENDING",
+    "BROADCAST_UNKNOWN",
   );
   expect(c.chain.sign).toHaveBeenCalledTimes(1);
-  expect(
-    c.chain.broadcast.mock.calls[0]![0] === c.chain.broadcast.mock.calls[1]![0],
-  ).toBe(true);
+  expect(c.chain.broadcast).toHaveBeenCalledTimes(1);
 });
 test("crash after send/response lost reconciles known receipt without remint", async () => {
   const c = await setup();
@@ -420,54 +418,76 @@ test("deadline expires after signing computation: checkpoint prevents journal an
   expect(c.chain.broadcast).not.toHaveBeenCalled();
 });
 
-test("before our first broadcast and rebroadcast a changed baseline stops the signed journal without resigning", async () => {
+test.each([true, false])(
+  "crash before the durable send marker rechecks guard, changed=%s",
+  async (changed) => {
+    const c = await setup();
+    const guard = jest.fn(async () => undefined);
+    c.chain.beforeBroadcast = guard;
+    guard.mockRejectedValueOnce(new Error("rpc read failed"));
+    await c.engine.advance(c.id, c.owner, "mint");
+    const signed = (await c.repo.steps(c.id))[0]!;
+    expect(c.chain.broadcast).not.toHaveBeenCalled();
+    expect(c.rows.get(c.id)!.state).toBe("SIGNING");
+    if (changed)
+      guard.mockRejectedValueOnce(
+        new IntegrityError("EXTERNAL_CHAIN_BASELINE_CHANGED"),
+      );
+    c.chain.observe.mockResolvedValueOnce({
+      state: "missing",
+      latestNonce: 0,
+      pendingNonce: 0,
+    });
+    const restarted = new OperationEngine(c.repo, c.chain);
+    await restarted.advance(
+      c.id,
+      c.owner,
+      "resume",
+      undefined,
+      async () => "autoReconcile",
+    );
+    expect(c.rows.get(c.id)!.state).toBe(
+      changed ? "NEEDS_REVIEW" : "CHAIN_PENDING",
+    );
+    expect(c.chain.broadcast.mock.calls).toEqual(
+      changed ? [] : [[signed.signedBytes]],
+    );
+    expect(c.chain.sign).toHaveBeenCalledTimes(1);
+    expect(guard).toHaveBeenCalledTimes(2);
+  },
+);
+test.each(["SIGNED", "PENDING"] as const)(
+  "legacy SIGNING with %s has no evidence of non-submission",
+  async (state) => {
+    const c = await setup();
+    await c.engine.advance(c.id, c.owner, "mint");
+    Object.assign(c.allSteps.get(c.id)![0]!, { state, neverSent: undefined });
+    c.rows.get(c.id)!.state = "SIGNING";
+    c.chain.observe.mockResolvedValueOnce({
+      state: "missing",
+      latestNonce: 0,
+      pendingNonce: 0,
+    });
+    await c.engine.advance(c.id, c.owner, "resume");
+    expect(c.rows.get(c.id)!.state).toBe("BROADCAST_UNKNOWN");
+    expect(c.chain.broadcast).toHaveBeenCalledTimes(1);
+  },
+);
+test("crash after proof but before release rechecks receipt and closes mint without metadata approval", async () => {
   const c = await setup();
-  const guard = jest.fn(async () => undefined);
-  c.chain.beforeBroadcast = guard;
-  c.chain.broadcast.mockRejectedValueOnce(
-    new Error("unsent network interruption"),
+  await mintConfirmed(c);
+  c.rows.get(c.id)!.state = "CHAIN_PENDING";
+  const release = jest.spyOn(c.repo, "releaseWallet");
+  await c.engine.advance(
+    c.id,
+    c.owner,
+    "resume",
+    undefined,
+    async () => "autoReconcile",
   );
-  await c.engine.advance(c.id, c.owner, "mint");
-  const signed = (await c.repo.steps(c.id))[0]!;
-  guard.mockRejectedValueOnce(
-    new IntegrityError("EXTERNAL_CHAIN_BASELINE_CHANGED"),
-  );
-  c.chain.observe.mockResolvedValueOnce({
-    state: "missing",
-    latestNonce: 0,
-    pendingNonce: 0,
-  });
-  expect(
-    (
-      await new OperationEngine(c.repo, c.chain).advance(
-        c.id,
-        c.owner,
-        "resume",
-      )
-    ).state,
-  ).toBe("NEEDS_REVIEW");
-  expect(c.chain.broadcast).toHaveBeenCalledTimes(1);
+  expect(c.rows.get(c.id)!.state).toBe("AWAITING_METADATA_ACTION");
+  expect(release).toHaveBeenCalledTimes(1);
   expect(c.chain.sign).toHaveBeenCalledTimes(1);
-  const retained = (await c.repo.steps(c.id))[0]!;
-  expect(retained.hash).toBe(signed.hash);
-  expect(retained.signedBytes).toBe(signed.signedBytes);
-});
-test("unchanged protected baseline permits only identical bytes on our rebroadcast", async () => {
-  const c = await setup();
-  c.chain.beforeBroadcast = jest.fn(async () => undefined);
-  c.chain.broadcast.mockRejectedValueOnce(new Error("unsent"));
-  await c.engine.advance(c.id, c.owner, "mint");
-  c.chain.observe.mockResolvedValueOnce({
-    state: "missing",
-    latestNonce: 0,
-    pendingNonce: 0,
-  });
-  await new OperationEngine(c.repo, c.chain).advance(c.id, c.owner, "resume");
-  expect(c.chain.beforeBroadcast).toHaveBeenCalledTimes(2);
-  expect(c.chain.sign).toHaveBeenCalledTimes(1);
-  expect(c.chain.broadcast.mock.calls[1]![0]).toBe(
-    c.chain.broadcast.mock.calls[0]![0],
-  );
 });
 test("planned drain before signing releases unsigned reservation and unpauses the same operation", async () => {
   const c = await setup();

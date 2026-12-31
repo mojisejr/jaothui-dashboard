@@ -1,7 +1,6 @@
 import {
   createPublicClient,
   createWalletClient,
-  http,
   keccak256,
   decodeEventLog,
   decodeFunctionData,
@@ -10,6 +9,14 @@ import {
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import {
+  currentRpcContext,
+  rpcReadTransport,
+  rpcBroadcastTransport,
+  rpcRetryAt,
+  withRpcContext,
+  type RpcBudget,
+} from "./rpc-transport";
 import { gasLimit } from "./gas-budget";
 import { bitkub_mainnet } from "~/server/blockchain/chain";
 import { abi as managerAbi } from "~/server/blockchain/metadata-maneger/abi";
@@ -79,6 +86,8 @@ export function serializedValue(value: unknown): Json {
 export interface LoopbackConfig {
   expectedInstanceId: string;
   rpcUrl: string;
+  optimized?: boolean;
+  budget?: RpcBudget;
   privateKey: Hex;
   domain: Domain;
   codeHashes: Record<string, string>;
@@ -117,7 +126,11 @@ function configuredChainPorts(
 ): ChainPorts {
   const rpc = checkpoint ? config.rpcUrl : assertLoopbackUrl(config.rpcUrl);
   const account = privateKeyToAccount(config.privateKey);
-  const transport = http(rpc, { timeout: 8000, retryCount: 0 });
+  const options = { optimized: config.optimized, budget: config.budget };
+  const transport = rpcReadTransport(rpc, options);
+  const broadcaster = createPublicClient({
+    transport: rpcBroadcastTransport(rpc, options),
+  });
   const publicClient = createPublicClient({
     chain: { ...bitkub_mainnet, id: config.domain.chainId },
     transport,
@@ -138,11 +151,23 @@ function configuredChainPorts(
     config.domain.nft.toLowerCase(),
     config.domain.manager.toLowerCase(),
   ];
+  function checkContracts() {
+    return Promise.all(
+      allowed.map(async (contract) => {
+        const code = await publicClient.getCode({
+          address: contract as Address,
+        });
+        if (!code || keccak256(code) !== config.codeHashes[contract])
+          throw new IntegrityError("DEPLOYED_CODE_CHANGED");
+      }),
+    );
+  }
   async function isolated() {
     if (checkpoint) {
       const [block, chainId] = await Promise.all([
         publicClient.getBlock({ blockNumber: BigInt(checkpoint.number) }),
         publicClient.getChainId(),
+        checkContracts(),
       ]);
       if (block.hash !== checkpoint.hash || chainId !== config.domain.chainId)
         throw new IntegrityError("PRODUCTION_NETWORK_MISMATCH");
@@ -161,24 +186,25 @@ function configuredChainPorts(
       const result = (await response.json()) as {
         result?: { clientVersion?: string; instanceId?: string };
       };
+      const [chainId] = await Promise.all([
+        publicClient.getChainId(),
+        checkContracts(),
+      ]);
       if (
         !result.result?.clientVersion?.toLowerCase().includes("anvil") ||
         result.result.instanceId !== config.expectedInstanceId ||
-        (await publicClient.getChainId()) !== config.domain.chainId
+        chainId !== config.domain.chainId
       )
         throw new IntegrityError("NOT_ISOLATED_ANVIL");
     }
-    await Promise.all(
-      allowed.map(async (contract) => {
-        const code = await publicClient.getCode({
-          address: contract as Address,
-        });
-        if (!code || keccak256(code) !== config.codeHashes[contract])
-          throw new IntegrityError("DEPLOYED_CODE_CHANGED");
-      }),
-    );
   }
-  return {
+  // Bound to a single engine claim. An abandoned preflight cannot be reused
+  // by a subsequent worker, even when it has the exact same signed bytes.
+  const checked = new WeakMap<
+    object,
+    { hash: string; step: Step["kind"]; version: number }
+  >();
+  const ports: ChainPorts = {
     async prepare(operation) {
       await isolated();
       const plan = await config.prepare(operation);
@@ -192,7 +218,7 @@ function configuredChainPorts(
       return plan;
     },
     nextStep: config.nextStep,
-    beforeBroadcast: config.beforeBroadcast,
+
     async nonce(sender) {
       const [latest, pending] = await Promise.all([
         publicClient.getTransactionCount({
@@ -250,7 +276,13 @@ function configuredChainPorts(
         value: BigInt(step.expected.value),
       };
       const [estimate, gasPrice] = await Promise.all([
-        publicClient.estimateGas(call),
+        // A local Account makes viem prepare fees, gas and a second pending
+        // nonce internally. Specify the same from address for estimation.
+        publicClient.estimateGas(
+          config.optimized
+            ? { ...call, account: account.address, nonce }
+            : call,
+        ),
         publicClient.getGasPrice(),
       ]);
       const configured = BigInt(config.maxFeeWei);
@@ -264,7 +296,8 @@ function configuredChainPorts(
       if (gas < (estimate * 125n) / 100n) {
         try {
           await publicClient.call({ ...call, gas, gasPrice });
-        } catch {
+        } catch (error) {
+          if (rpcRetryAt(error) !== undefined) throw error;
           throw new IntegrityError("GAS_BUDGET_EXCEEDED");
         }
       }
@@ -290,9 +323,40 @@ function configuredChainPorts(
         },
       };
     },
-    async broadcast(bytes) {
+    async assertRecoveryFunds(operation, step) {
+      const plan = operation.plan,
+        envelope = step.envelope;
+      if (
+        !plan ||
+        !("sender" in plan) ||
+        plan.executionInstance !== config.expectedInstanceId
+      )
+        throw new IntegrityError("ISOLATED_INSTANCE_MISMATCH");
+      if (
+        !envelope ||
+        [plan.sender, step.sender, envelope.from].some(
+          (sender) => sender.toLowerCase() !== account.address.toLowerCase(),
+        ) ||
+        envelope.chainId !== config.domain.chainId
+      )
+        throw new IntegrityError("UNAPPROVED_SIGNER");
+      const fee = BigInt(envelope.gas) * BigInt(envelope.gasPrice);
+      if (
+        fee <= 0n ||
+        fee > BigInt(plan.maxFeeWei) ||
+        fee > BigInt(config.maxFeeWei)
+      )
+        throw new IntegrityError("GAS_BUDGET_EXCEEDED");
       await isolated();
-      return publicClient.sendRawTransaction({
+      const balance = await publicClient.getBalance({
+        address: account.address,
+        blockTag: "pending",
+      });
+      if (balance < fee + BigInt(envelope.value))
+        throw new IntegrityError("INSUFFICIENT_RECOVERY_BALANCE");
+    },
+    async broadcast(bytes) {
+      return broadcaster.sendRawTransaction({
         serializedTransaction: bytes as Hex,
       });
     },
@@ -646,5 +710,64 @@ function configuredChainPorts(
     },
     project: config.project,
     verifyPublication: config.verifyPublication,
+  };
+
+  function context(op: Operation, step?: Step) {
+    return { operationId: op.id, version: op.version, step: step?.kind };
+  }
+  return {
+    ...ports,
+    prepare: (op) => withRpcContext(context(op), () => ports.prepare(op)),
+    nextStep: (op, steps) =>
+      withRpcContext(context(op), () => ports.nextStep(op, steps)),
+    sign: (op, step, nonce) =>
+      withRpcContext(context(op, step), () => ports.sign(op, step, nonce)),
+    async beforeBroadcast(op, step) {
+      const claim = currentRpcContext();
+      if (claim) checked.delete(claim);
+      await withRpcContext(
+        { ...context(op, step), priority: "signed" },
+        async () => {
+          await config.beforeBroadcast?.(op, step);
+          await isolated();
+        },
+      );
+      if (claim && step.hash && claim.operationId === op.id)
+        checked.set(claim, {
+          hash: step.hash,
+          step: step.kind,
+          version: op.version,
+        });
+    },
+    assertRecoveryFunds: (op, step) =>
+      withRpcContext({ ...context(op, step), priority: "signed" }, () =>
+        ports.assertRecoveryFunds!(op, step),
+      ),
+    async broadcast(bytes) {
+      const claim = currentRpcContext();
+      const pass = claim ? checked.get(claim) : undefined;
+      if (claim) checked.delete(claim);
+      if (!pass || pass.hash !== keccak256(bytes as Hex))
+        throw new IntegrityError("BROADCAST_PREFLIGHT_REQUIRED");
+      return withRpcContext(
+        { priority: "signed", step: pass.step, version: pass.version },
+        () => ports.broadcast(bytes),
+      );
+    },
+    observe: (step) =>
+      withRpcContext(
+        { operationId: step.operationId, step: step.kind, priority: "signed" },
+        () => ports.observe(step),
+      ),
+    verifyEffects: (op, step, receipt) =>
+      withRpcContext({ ...context(op, step), priority: "signed" }, () =>
+        ports.verifyEffects(op, step, receipt),
+      ),
+    project: (op, steps, claim) =>
+      withRpcContext(context(op), () => ports.project(op, steps, claim)),
+    verifyPublication: (op, steps, proof) =>
+      withRpcContext(context(op), () =>
+        ports.verifyPublication(op, steps, proof),
+      ),
   };
 }

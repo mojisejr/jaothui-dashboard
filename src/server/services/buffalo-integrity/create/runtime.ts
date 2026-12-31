@@ -1,12 +1,8 @@
+import { rpcReadTransport, rpcFlags } from "../operations/rpc-transport";
+import { rpcBudget } from "../operations/rpc-budget";
 import { receiptEvidence } from "../operations/receipt-evidence";
 import { PrismaClient } from "@prisma/client";
-import {
-  createPublicClient,
-  http,
-  type Abi,
-  type Address,
-  type Hex,
-} from "viem";
+import { createPublicClient, type Abi, type Address, type Hex } from "viem";
 import { OperationEngine } from "../operations/engine";
 import { PostgresOperationRepository } from "../operations/postgres";
 import {
@@ -87,7 +83,9 @@ export const isolatedCreateEnabled = integrityEnabled;
 export function getCreateRuntime(): CreateRuntime {
   const selection = runtimeConfig(),
     config = selection.value;
-  if (cache.__buffaloCreateRuntime?.key === selection.key)
+  const flags = rpcFlags();
+  const key = payloadHash({ runtime: selection.key, flags });
+  if (cache.__buffaloCreateRuntime?.key === key)
     return cache.__buffaloCreateRuntime.value;
   const production = selection.kind === "production";
   const isolated = !production ? selection.value : null;
@@ -125,8 +123,12 @@ export function getCreateRuntime(): CreateRuntime {
   const db = new PrismaClient({
     datasources: { db: { url: config.databaseUrl } },
   });
+  const optionsRPC = {
+    optimized: flags.optimized,
+    budget: flags.shared ? rpcBudget(db) : undefined,
+  };
   const client = createPublicClient({
-    transport: http(config.rpcUrl, { timeout: 8000, retryCount: 0 }),
+    transport: rpcReadTransport(config.rpcUrl, optionsRPC),
   });
   const read = client.readContract as (args: {
     address: Address;
@@ -163,6 +165,7 @@ export function getCreateRuntime(): CreateRuntime {
   const makePorts = (callbacks: WorkflowPorts): ChainPorts => {
     const options = {
       ...callbacks,
+      ...optionsRPC,
       expectedInstanceId: instance,
       rpcUrl: config.rpcUrl,
       privateKey: config.privateKey as Hex,
@@ -240,6 +243,6 @@ export function getCreateRuntime(): CreateRuntime {
     projectionFailures: isolated?.editProjectionFailures ?? 0,
     pauseAfterBatch: isolated?.editPauseAfterBatch ?? false,
   };
-  cache.__buffaloCreateRuntime = { key: selection.key, value };
+  cache.__buffaloCreateRuntime = { key, value };
   return value;
 }

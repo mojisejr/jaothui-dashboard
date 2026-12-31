@@ -7,6 +7,7 @@ import {
 import { createTiming } from "./progress";
 import {
   journalRetry,
+  hasMissingEvidence,
   retryEvent,
   type JournalEvent,
   type RetryMode,
@@ -406,13 +407,23 @@ export class BuffaloCreateWorkflow {
     const token = BigInt(operation.actualToken),
       uriStep = steps.find((s) => s.kind === "uri"),
       final = await this.finalJson(operation);
-    const [owner, record, approved, contractOwner, role] = await Promise.all([
-      read(this.chain.domain.nft, nftAbi as Abi, "ownerOf", [token]),
-      read(this.chain.domain.nft, nftAbi as Abi, "tokenIdToUri", [token]),
-      read(this.chain.domain.nft, nftAbi as Abi, "getApproved", [token]),
-      read(this.chain.domain.nft, nftAbi as Abi, "owner"),
-      read(this.chain.domain.manager, managerAbi as Abi, "ADMIN"),
-    ]);
+    const [owner, record, approved, contractOwner, role, mapped, initialized] =
+      await Promise.all([
+        read(this.chain.domain.nft, nftAbi as Abi, "ownerOf", [token]),
+        read(this.chain.domain.nft, nftAbi as Abi, "tokenIdToUri", [token]),
+        read(this.chain.domain.nft, nftAbi as Abi, "getApproved", [token]),
+        read(this.chain.domain.nft, nftAbi as Abi, "owner"),
+        read(this.chain.domain.manager, managerAbi as Abi, "ADMIN"),
+        read(
+          this.chain.domain.manager,
+          managerAbi as Abi,
+          "microchipToTokenId",
+          [intent.microchip],
+        ),
+        read(this.chain.domain.manager, managerAbi as Abi, "initialized", [
+          token,
+        ]),
+      ]);
     if (
       String(owner).toLowerCase() !==
         plannedReceiver(operation).toLowerCase() ||
@@ -448,18 +459,6 @@ export class BuffaloCreateWorkflow {
         String(record[3]) !== "0")
     )
       throw new IntegrityError("CREATE_NFT_NATIVE_CHANGED");
-    const mapped = await read(
-      this.chain.domain.manager,
-      managerAbi as Abi,
-      "microchipToTokenId",
-      [intent.microchip],
-    );
-    const initialized = await read(
-      this.chain.domain.manager,
-      managerAbi as Abi,
-      "initialized",
-      [token],
-    );
     if (initialized) {
       const raw = (await read(
         this.chain.domain.manager,
@@ -806,7 +805,7 @@ export class BuffaloCreateWorkflow {
     return this.db.$queryRaw<
       JournalEvent[]
     >`SELECT e.kind, e.created_at, e.step_id, s.kind AS step_kind,
-      o.lease_until, (e.detail->>'fence' = o.fence::text AND o.lease_until > clock_timestamp()) AS live_attempt,
+      o.lease_until, e.detail->>'nextAttemptAt' AS next_attempt_at, (e.detail->>'fence' = o.fence::text AND o.lease_until > clock_timestamp()) AS live_attempt,
       e.detail->>'reason' AS reason, e.detail->'readback' AS readback
       FROM buffalo_integrity.event e JOIN buffalo_integrity.operation o ON o.id=e.operation_id
       LEFT JOIN buffalo_integrity.step s ON s.id=e.step_id AND s.operation_id=o.id
@@ -818,6 +817,7 @@ export class BuffaloCreateWorkflow {
       op.intent.kind !== "create" ||
       op.state !== "BROADCAST_UNKNOWN" ||
       rows.some((row) => row.kind === "CREATE_MINT_RECOVERY") ||
+      !hasMissingEvidence(rows) ||
       !journalRetry(rows, "autoReconcile", Date.now(), "CREATE")?.exhausted
     )
       return false;
@@ -829,7 +829,10 @@ export class BuffaloCreateWorkflow {
     const file =
       op.state === "RECOVERY_REQUIRED" &&
       op.reason === "PUBLIC_ASSET_READBACK_PENDING";
-    if (!file && !["BROADCAST_UNKNOWN", "CHAIN_PENDING"].includes(op.state))
+    if (
+      !file &&
+      !["BROADCAST_UNKNOWN", "CHAIN_PENDING", "SIGNING"].includes(op.state)
+    )
       return requested ? "wait" : null;
     const mode = file ? "autoPublication" : "autoReconcile";
     if (requested && requested !== mode) return "wait";
@@ -837,7 +840,8 @@ export class BuffaloCreateWorkflow {
     const retry = journalRetry(await this.journal(op), mode, now, "CREATE");
     // Ordinary confirmations before the bounded diagnostic window only observe
     // the recorded hash. They never broadcast, sign, or start the next step.
-    if (!retry && op.state === "CHAIN_PENDING") return "autoReconcile";
+    if (!retry && (op.state === "CHAIN_PENDING" || op.state === "SIGNING"))
+      return "autoReconcile";
     if (!retry?.nextAt || Date.parse(retry.nextAt) > now) return "wait";
     await this.drafts.observed(op, retryEvent(mode, "CREATE"), {
       fence: op.fence,
@@ -852,13 +856,18 @@ export class BuffaloCreateWorkflow {
       op.reason === "PUBLIC_ASSET_READBACK_PENDING";
     return {
       ...createTiming(rows, now),
+      ...(!hasMissingEvidence(rows)
+        ? { missingEvidenceInsufficient: true }
+        : {}),
       mintRecoveryAttempted: rows.some(
         (row) => row.kind === "CREATE_MINT_RECOVERY",
       ),
       fileRetry: file
         ? journalRetry(rows, "autoPublication", now, "CREATE")
         : null,
-      unknownRetry: ["BROADCAST_UNKNOWN", "CHAIN_PENDING"].includes(op.state)
+      unknownRetry: ["BROADCAST_UNKNOWN", "CHAIN_PENDING", "SIGNING"].includes(
+        op.state,
+      )
         ? journalRetry(rows, "autoReconcile", now, "CREATE")
         : null,
       readback: file

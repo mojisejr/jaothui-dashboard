@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/pages/api/buffalo/*.ts": { "regions": ["sin1"] }
+  }
+}

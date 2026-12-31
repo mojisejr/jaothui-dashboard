@@ -42,7 +42,8 @@ function continuation(job: Job | undefined) {
     return { mode: "autoPublication" as const, retry: job.progress?.fileRetry };
   if (
     job.state === "BROADCAST_UNKNOWN" ||
-    (job.state === "CHAIN_PENDING" && job.progress?.unknownRetry)
+    (["CHAIN_PENDING", "SIGNING"].includes(job.state) &&
+      job.progress?.unknownRetry)
   )
     return {
       mode: "autoReconcile" as const,
@@ -234,7 +235,7 @@ export function useCreateController() {
   const next = continuation(job);
   const automaticMode = next?.mode;
   const retry = next?.retry;
-  const due = retry?.nextAt;
+  const due = retry?.nextAt ?? job?.nextAttemptAt;
   const failureCount = failures?.key === evidence ? (failures?.count ?? 0) : 0;
   const automationStopped = failureCount >= transportLimit;
   const cadence = observationDelay(job, 2000);
@@ -260,6 +261,12 @@ export function useCreateController() {
     if (
       action === "mint" &&
       !job.canRetryMint &&
+      !(
+        job.state === "RETRYABLE" &&
+        job.reason === "RPC_RATE_LIMITED" &&
+        !job.actualToken &&
+        !job.steps.some((step) => step.hash)
+      ) &&
       (job.state !== "READY" || job.steps.length)
     )
       return;
@@ -284,6 +291,7 @@ export function useCreateController() {
     );
   }
   useOperationContinuation({
+    queued: job?.reason === "WALLET_QUEUE_BUSY",
     id: job?.id,
     state: job?.state,
     version: job?.version,

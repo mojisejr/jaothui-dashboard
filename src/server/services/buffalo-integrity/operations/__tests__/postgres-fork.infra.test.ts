@@ -548,14 +548,23 @@ infra(
       expect(resumed.result.state).toBe("AWAITING_METADATA_ACTION");
       const afterMint = await engine.status(operation.id, owner);
       expect(afterMint.actualToken).toMatch(/^[1-9][0-9]*$/);
-      // A real local reorg removes the receipt. Recovery may only replay identical signed bytes.
+      // A reorg may drop a confirmed receipt. Resume must not rebroadcast it.
       expect(await rpc("evm_revert", [snapshotBeforeMint])).toBe(true);
       await rpc("evm_increaseTime", [10]);
       expect(
         (await engine.advance(operation.id, owner, "metadata")).state,
       ).toBe("RECOVERY_REQUIRED");
-      expect((await engine.advance(operation.id, owner, "resume")).state).toBe(
-        "CHAIN_PENDING",
+      const observedAgain = await engine.advance(operation.id, owner, "resume");
+      expect(observedAgain).toMatchObject({
+        state: "RECOVERY_REQUIRED",
+        reason: "CONFIRMED_RECEIPT_DISAPPEARED",
+      });
+      expect(await rpc("eth_getTransactionByHash", [sent.hash])).toBeNull();
+      // Simulate another peer reintroducing that exact transaction on Anvil.
+      const original = (await repo.steps(operation.id))[0]!;
+      expect(original.signedBytes).toBeTruthy();
+      expect(await rpc("eth_sendRawTransaction", [original.signedBytes!])).toBe(
+        sent.hash,
       );
       await mine();
       expect((await engine.advance(operation.id, owner, "resume")).state).toBe(
@@ -604,6 +613,7 @@ infra(
             },
             reorgProof: {
               receiptRemoved: true,
+              automaticReplay: false,
               sameSignedHashReplayed: sent.hash === status.steps[0]!.hash,
               noNewSignature: true,
             },

@@ -36,7 +36,11 @@ async function fixture() {
     hash,
     envelope,
   } as unknown as Step;
-  const plan = { maxFeeWei: "1000000" } as Plan;
+  const plan = {
+    maxFeeWei: "1000000",
+    sender: account.address,
+    domain: { chainId: 96 },
+  } as Plan;
   const transaction = {
     hash,
     from: account.address,
@@ -111,4 +115,16 @@ test("missing chainId on typed transactions and altered signed evidence fail clo
       c.plan,
     ),
   ).rejects.toThrow("RECEIPT_TRANSACTION_MISMATCH");
+});
+
+test("legacy signatures must match the authorized plan sender and network", async () => {
+  const c = await fixture();
+  for (const plan of [
+    { ...c.plan, sender: c.transaction.to },
+    { ...c.plan, domain: { ...c.plan.domain, chainId: 97 } },
+  ]) {
+    await expect(
+      assertReceiptTransaction(c.transaction, c.step, c.hash, plan),
+    ).rejects.toThrow("RECEIPT_TRANSACTION_MISMATCH");
+  }
 });

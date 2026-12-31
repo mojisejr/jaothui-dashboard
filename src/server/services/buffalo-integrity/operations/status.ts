@@ -38,6 +38,10 @@ export function operationStatus(
     ...(queueAhead !== undefined ? { queueAhead } : {}),
     state: operation.state,
     version: operation.version,
+    ...(operation.nextAttemptAt &&
+    Date.parse(operation.nextAttemptAt) > Date.now()
+      ? { nextAttemptAt: operation.nextAttemptAt }
+      : {}),
     microchip:
       operation.intent.kind === "create"
         ? operation.intent.buffalo.microchip

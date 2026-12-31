@@ -1,12 +1,12 @@
+import {
+  rpcReadTransport,
+  rpcFlags,
+  withRpcContext,
+} from "../operations/rpc-transport";
+import { rpcBudget } from "../operations/rpc-budget";
 import { PrismaClient, type Pedigree } from "@prisma/client";
 import { displayedImageUrl } from "../publication-readback";
-import {
-  createPublicClient,
-  http,
-  keccak256,
-  type Abi,
-  type Address,
-} from "viem";
+import { createPublicClient, keccak256, type Abi, type Address } from "viem";
 import { address as nftAddress } from "~/server/blockchain/nft/abi";
 import { address as managerAddress } from "~/server/blockchain/metadata-maneger/abi";
 import { abi as nftAbi } from "~/server/blockchain/nft/abi";
@@ -117,12 +117,22 @@ export function getEditReadDetails() {
       };
     };
   }
-  const key = payloadHash({ ...config, checkpoint: config.checkpoint ?? null });
+  const flags = rpcFlags();
+  const key = payloadHash({
+    ...config,
+    flags,
+    checkpoint: config.checkpoint ?? null,
+  });
   if (cache.__buffaloReadRuntime?.key === key)
     return cache.__buffaloReadRuntime.details;
   const db = readDatabase(config.databaseUrl);
   const client = createPublicClient({
-    transport: http(config.rpcUrl, { timeout: 3000, retryCount: 0 }),
+    transport: rpcReadTransport(config.rpcUrl, {
+      timeout: 3000,
+      optimized: flags.optimized,
+      budget: flags.shared ? rpcBudget(db) : undefined,
+      priority: "lookup",
+    }),
   });
   const read = (
     address: string,
@@ -145,72 +155,82 @@ export function getEditReadDetails() {
         `${config.storageOrigin}/buffalo/${row.tokenId.toString()}.jpg`,
         row,
       ),
-    readChain: async (row) => {
-      if ((await client.getChainId()) !== config.domain.chainId)
-        throw new IntegrityError("CHAIN_DOMAIN_CONFLICT");
-      if (config.checkpoint) {
-        const block = await client.getBlock({
-          blockNumber: BigInt(config.checkpoint.number),
-        });
-        if (block.hash?.toLowerCase() !== config.checkpoint.hash.toLowerCase())
-          throw new IntegrityError("CHECKPOINT_MISMATCH");
-      }
-      // A read immediately after publication must not reuse a pre-mint head.
-      const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
-      await Promise.all(
-        [config.domain.nft, config.domain.manager].map(async (address) => {
-          const code = await client.getBytecode({
-            address: address as Address,
-            blockNumber,
-          });
-          if (
-            !code ||
-            keccak256(code).toLowerCase() !==
-              config.codeHashes[address.toLowerCase()]?.toLowerCase()
-          )
-            throw new IntegrityError("CODE_HASH_MISMATCH");
-        }),
-      );
-      const [mappedTokenId, nftExists, initialized, metadata] =
-        await Promise.all([
-          read(
-            config.domain.manager,
-            managerAbi as Abi,
-            "microchipToTokenId",
-            [row.microchip],
-            blockNumber,
-          ),
-          read(
-            config.domain.nft,
-            nftAbi as Abi,
-            "exists",
-            [row.tokenId],
-            blockNumber,
-          ),
-          read(
-            config.domain.manager,
-            managerAbi as Abi,
-            "initialized",
-            [row.tokenId],
-            blockNumber,
-          ),
-          read(
-            config.domain.manager,
-            managerAbi as Abi,
-            "getMetadata",
-            [row.tokenId],
-            blockNumber,
-          ),
+    readChain: (row) =>
+      withRpcContext({ priority: "lookup" }, async () => {
+        const [chainId, checkpoint, head] = await Promise.all([
+          client.getChainId(),
+          config.checkpoint
+            ? client.getBlock({ blockNumber: BigInt(config.checkpoint.number) })
+            : undefined,
+          client.getBlock(),
         ]);
-      return {
-        domain: config.domain,
-        tokenId: row.tokenId,
-        mappedTokenId: mappedTokenId as bigint,
-        nftExists: nftExists as boolean,
-        initialized: initialized as boolean,
-        metadata: metadata as RawMetadata,
-      };
-    },
+        if (chainId !== config.domain.chainId)
+          throw new IntegrityError("CHAIN_DOMAIN_CONFLICT");
+        if (
+          config.checkpoint &&
+          checkpoint?.hash?.toLowerCase() !==
+            config.checkpoint.hash.toLowerCase()
+        )
+          throw new IntegrityError("CHECKPOINT_MISMATCH");
+        const blockNumber = head.number;
+        if (blockNumber === null || !head.hash)
+          throw new IntegrityError("CANONICAL_BLOCK_REQUIRED");
+        await Promise.all(
+          [config.domain.nft, config.domain.manager].map(async (address) => {
+            const code = await client.getBytecode({
+              address: address as Address,
+              blockNumber,
+            });
+            if (
+              !code ||
+              keccak256(code).toLowerCase() !==
+                config.codeHashes[address.toLowerCase()]?.toLowerCase()
+            )
+              throw new IntegrityError("CODE_HASH_MISMATCH");
+          }),
+        );
+        const [mappedTokenId, nftExists, initialized, metadata] =
+          await Promise.all([
+            read(
+              config.domain.manager,
+              managerAbi as Abi,
+              "microchipToTokenId",
+              [row.microchip],
+              blockNumber,
+            ),
+            read(
+              config.domain.nft,
+              nftAbi as Abi,
+              "exists",
+              [row.tokenId],
+              blockNumber,
+            ),
+            read(
+              config.domain.manager,
+              managerAbi as Abi,
+              "initialized",
+              [row.tokenId],
+              blockNumber,
+            ),
+            read(
+              config.domain.manager,
+              managerAbi as Abi,
+              "getMetadata",
+              [row.tokenId],
+              blockNumber,
+            ),
+          ]);
+        if ((await client.getBlock({ blockNumber })).hash !== head.hash)
+          throw new IntegrityError("CHAIN_HEAD_CHANGED");
+        return {
+          domain: config.domain,
+          tokenId: row.tokenId,
+          mappedTokenId: mappedTokenId as bigint,
+          nftExists: nftExists as boolean,
+          initialized: initialized as boolean,
+          metadata: metadata as RawMetadata,
+        };
+      }),
   });
   cache.__buffaloReadRuntime = { key, details };
   return details;
