@@ -1050,8 +1050,10 @@ export class BuffaloEditWorkflow {
     await this.guard(op, steps);
     const c = context(op),
       token = edit(op).tokenId;
-    const image = await this.storage.get(`${c.prefix}/published-image.jpg`),
-      json = await this.storage.get(`${c.prefix}/final.json`);
+    const [image, json] = await Promise.all([
+      this.storage.get(`${c.prefix}/published-image.jpg`),
+      this.storage.get(`${c.prefix}/final.json`),
+    ]);
     if (
       !image ||
       !json ||
@@ -1140,13 +1142,15 @@ export class BuffaloEditWorkflow {
     await this.guard(op, steps);
     const c = context(op),
       row = await this.row(c.desired.microchip);
-    for (const [key, hash] of [
-      [`buffalo/${edit(op).tokenId}.jpg`, c.imageHash],
-      [`json/${edit(op).tokenId}.json`, c.jsonHash],
-      [`${c.prefix}/final.json`, c.jsonHash],
-    ] as const) {
-      await this.verifyPublishedFile(key, hash);
-    }
+    await Promise.all(
+      (
+        [
+          [`buffalo/${edit(op).tokenId}.jpg`, c.imageHash],
+          [`json/${edit(op).tokenId}.json`, c.jsonHash],
+          [`${c.prefix}/final.json`, c.jsonHash],
+        ] as const
+      ).map(([key, hash]) => this.verifyPublishedFile(key, hash)),
+    );
     return (
       this.isProjection(row, op) &&
       proof.database === revisionOf(row) &&
@@ -1192,7 +1196,9 @@ export class BuffaloEditWorkflow {
     const rows = await this.journal(op.id, op.owner);
     const now = Date.now();
     const retry = editRetry(rows, mode, now);
-    if (!retry && !filePending && !unknown && !requested) return null;
+    // A signed pending step only needs receipt observation. The next action
+    // revalidates prerequisites before signing or publishing.
+    if (!retry && op.state === "CHAIN_PENDING") return "autoReconcile";
     if (!retry?.nextAt || Date.parse(retry.nextAt) > now) return "wait";
     // Engine holds the fenced operation lease until observation/publication completes.
     await this.drafts.observed(op, retryEvent(mode), { fence: op.fence });
@@ -1298,7 +1304,7 @@ export class BuffaloEditWorkflow {
   ) {
     const op = await this.drafts.operations.get(id, owner),
       intent = edit(op),
-      status = await engine.status(id, owner),
+      status = await engine.status(id, owner, op),
       display = includeProgress
         ? await this.progress({
             ...op,

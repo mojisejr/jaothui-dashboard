@@ -1,6 +1,7 @@
 import { retryInventory, inventoryRetryDelay } from "./inventoryRecovery";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, type RouterOutputs } from "~/utils/api";
+import { keepCurrent } from "../buffalo-feedback/durableProgress";
 import { useOperationContinuation } from "../buffalo-feedback/useOperationContinuation";
 import {
   draftFields,
@@ -91,13 +92,21 @@ export function useCreateController() {
     { id },
     {
       enabled: !!id && !authLost,
-      refetchInterval: (query) =>
-        !authLost &&
-        !["COMPLETED", "CANCELLED", "NEEDS_REVIEW"].includes(
-          query.state.data?.state ?? "",
+      refetchInterval: (query) => {
+        const latest = observed?.id === id ? observed : query.state.data;
+        if (
+          authLost ||
+          !latest ||
+          ["COMPLETED", "CANCELLED", "NEEDS_REVIEW"].includes(latest.state)
         )
+          return false;
+        // Short advances already return status. Keep the watchdog for slow
+        // mutations, cross-tab changes at gates, and interrupted reads.
+        const next = continuation(latest);
+        return busy || !!query.state.error || !!failures || !next || !!next.mode
           ? 3000
-          : false,
+          : false;
+      },
       retry: false,
     },
   );
@@ -106,9 +115,18 @@ export function useCreateController() {
   const prepare = api.buffaloCreate.prepare.useMutation();
   const advance = api.buffaloCreate.advance.useMutation();
   const job =
-    observed?.id === id && (!view.data || observed.version > view.data.version)
+    observed?.id === id && (!view.data || keepCurrent(observed, view.data))
       ? observed
       : view.data;
+  useEffect(() => {
+    const incoming = view.data;
+    if (incoming?.id === id)
+      setObserved((current) =>
+        current?.id === id && keepCurrent(current, incoming)
+          ? current
+          : incoming,
+      );
+  }, [id, view.data]);
   useEffect(() => {
     if (
       list.error?.data?.code === "UNAUTHORIZED" ||
@@ -148,7 +166,7 @@ export function useCreateController() {
     setEditing(false);
     localStorage.setItem("buffalo-create-operation", next);
   }
-  async function run(callback: () => Promise<unknown>, automatic = false) {
+  async function run(callback: () => Promise<Job | void>, automatic = false) {
     if (lock.current || authLost) return;
     lock.current = true;
     setBusy(true);
@@ -156,27 +174,25 @@ export function useCreateController() {
     try {
       const result = await callback();
       setFailures(null);
+      // Each successful mutation returns the detail DTO, except raw image
+      // upload. Never replace a newer poll with a late mutation response.
+      if (result && (!id || result.id === id)) {
+        setObserved((current) =>
+          current?.id === result.id && keepCurrent(current, result)
+            ? current
+            : result,
+        );
+      } else if (id) {
+        await view.refetch();
+      }
       if (
-        result &&
-        typeof result === "object" &&
-        "state" in result &&
-        "id" in result
+        !result ||
+        !id ||
+        ["COMPLETED", "CANCELLED", "NEEDS_REVIEW"].includes(result.state)
       )
-        setObserved(result as Job);
-      const reachedGate =
-        result &&
-        typeof result === "object" &&
-        "state" in result &&
-        [
-          "COMPLETED",
-          "AWAITING_METADATA_ACTION",
-          "NEEDS_REVIEW",
-          "CANCELLED",
-        ].includes(String(result.state));
-      await Promise.all([
-        id ? view.refetch() : Promise.resolve(),
-        !automatic || reachedGate ? list.refetch() : Promise.resolve(),
-      ]);
+        await list.refetch();
+      else if (!automatic || result.state === "AWAITING_METADATA_ACTION")
+        void list.refetch();
     } catch (e) {
       const problem = feedbackFor(e, { operationId: id || undefined });
       errorEvidence.current = evidence;

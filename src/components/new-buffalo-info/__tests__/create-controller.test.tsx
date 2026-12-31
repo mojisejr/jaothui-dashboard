@@ -244,3 +244,42 @@ test("a paused reserved mint stays idle across reads until the operator resumes 
     [{ id, version: 2, action: "resume" }],
   ]);
 });
+
+test("a confirmed chain step proceeds promptly without a second status read or a hot loop", async () => {
+  mockJob = { ...base, state: "CHAIN_STEPS" };
+  mockAdvance.mockResolvedValue(mockJob);
+  renderHook(useCreateController);
+  await tick(400);
+  expect(mockAdvance).toHaveBeenCalledWith({
+    id,
+    version: 2,
+    action: "resume",
+  });
+  expect(mockDetail).not.toHaveBeenCalled();
+  await tick(1000);
+  expect(mockAdvance).toHaveBeenCalledTimes(1);
+  await tick(1200);
+  expect(mockAdvance).toHaveBeenCalledTimes(2);
+});
+
+test("same-version mutation exhaustion survives a stale poll without another advance", async () => {
+  mockJob = {
+    ...base,
+    state: "BROADCAST_UNKNOWN",
+    progress: {
+      unknownRetry: { exhausted: false, nextAt: new Date().toISOString() },
+    },
+  };
+  mockAdvance.mockResolvedValue({
+    ...mockJob,
+    progress: { unknownRetry: { exhausted: true, nextAt: null } },
+  });
+  const page = renderHook(useCreateController);
+  await tick(400);
+  mockJob = { ...mockJob };
+  page.rerender();
+  expect(page.result.current.autoContinuing).toBe(false);
+  expect(mockDetail).not.toHaveBeenCalled();
+  await tick(10000);
+  expect(mockAdvance).toHaveBeenCalledTimes(1);
+});

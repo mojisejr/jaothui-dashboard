@@ -510,3 +510,78 @@ test("exhausted unknown mint recovers only on explicit click, without creating o
   ]);
   expect(mockCreate).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["mint", "สร้าง NFT", 2, "มี 2 รายการก่อนหน้า"],
+  ["metadata", "บันทึกข้อมูลทะเบียน", 0, "อยู่หน้าคิว"],
+  ["parents", "บันทึกพ่อแม่", undefined, "เปิดหน้านี้ไว้"],
+] as const)(
+  "waiting %s reports the reserved action without another approval",
+  async (kind, label, queueAhead, evidence) => {
+    const reserved = { kind, state: "RESERVED" };
+    mockList.data = [
+      {
+        ...job,
+        state: "READY",
+        reason: "WALLET_QUEUE_BUSY",
+        queueAhead,
+        steps: kind === "mint" ? [reserved] : [...job.steps, reserved],
+        actualToken: kind === "mint" ? null : job.actualToken,
+      },
+    ];
+    render(<DurableCreate />);
+    expect(
+      screen.getByRole("heading", { name: /รอคิวลงนาม/ }),
+    ).toHaveTextContent(label);
+    expect(screen.getByText(new RegExp(evidence))).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^(สร้าง NFT|บันทึกทะเบียน)$/ }),
+    ).not.toBeInTheDocument();
+    expect(mockAdvance).not.toHaveBeenCalled();
+  },
+);
+
+test("a queue heartbeat refreshes rank without a version bump and stops for registration", async () => {
+  jest.useFakeTimers();
+  try {
+    const waiting = {
+      ...job,
+      state: "READY",
+      reason: "WALLET_QUEUE_BUSY",
+      actualToken: null,
+      queueAhead: 3,
+      steps: [{ kind: "mint", state: "RESERVED" }],
+      progress: {
+        checkedAt: new Date().toISOString(),
+        phases: [0, null, null],
+        currentPhase: 0,
+      },
+    };
+    mockList.data = [waiting];
+    mockAdvance
+      .mockReset()
+      .mockImplementationOnce(async () => ({
+        ...waiting,
+        queueAhead: 0,
+        progress: { ...waiting.progress, checkedAt: new Date().toISOString() },
+      }))
+      .mockResolvedValueOnce({ ...job, version: 5 });
+    render(<DurableCreate />);
+    expect(screen.getByText(/มี 3 รายการก่อนหน้า/)).toBeInTheDocument();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2100);
+    });
+    expect(screen.getByText(/อยู่หน้าคิวแล้ว/)).toBeInTheDocument();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2100);
+    });
+    expect(screen.getByRole("button", { name: "บันทึกทะเบียน" })).toBeEnabled();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(12000);
+    });
+    expect(mockAdvance).toHaveBeenCalledTimes(2);
+    expect(mockViewRefetch).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});

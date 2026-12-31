@@ -74,7 +74,11 @@ export function createBuffaloCreateRouter(
     prepare: protectProcedure.input(version).mutation(({ input }) =>
       safe(async () => {
         const runtime = runtimeFactory();
-        await runtime.engine.prepare(input.id, sharedAccount(), input.version);
+        await runtime.engine.prepareOnly(
+          input.id,
+          sharedAccount(),
+          input.version,
+        );
         return runtime.workflow.view(input.id, sharedAccount(), runtime.engine);
       }),
     ),
@@ -100,7 +104,7 @@ export function createBuffaloCreateRouter(
               (op) => runtime.workflow.authorizeMintRecovery(op),
             );
           } else
-            await runtime.engine.advance(
+            await runtime.engine.advanceOnly(
               input.id,
               sharedAccount(),
               input.action,

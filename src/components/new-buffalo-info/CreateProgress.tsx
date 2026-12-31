@@ -2,6 +2,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { RouterOutputs } from "~/utils/api";
 import type { Feedback } from "../buffalo-feedback/feedback";
+import { walletQueue } from "../buffalo-feedback/durableProgress";
 import { createStatus, stepLabel, stepStatus } from "./status";
 
 type Job = RouterOutputs["buffaloCreate"]["view"];
@@ -194,7 +195,14 @@ function describe(p: Props): Display {
       action: "copy",
     };
   }
-  if (p.busy)
+  const queue = walletQueue(job);
+  if (queue)
+    return {
+      title: "รอคิวลงนามเพื่อ" + stepLabel(queue.kind),
+      text: queue.message,
+      working: true,
+    };
+  if (p.busy && !p.autoContinuing)
     return {
       title: "กำลังดำเนินการ",
       text: "กำลังบันทึกผลในรายการเดิม กรุณารอ",

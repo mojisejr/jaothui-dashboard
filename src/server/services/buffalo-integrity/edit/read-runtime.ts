@@ -155,19 +155,22 @@ export function getEditReadDetails() {
         if (block.hash?.toLowerCase() !== config.checkpoint.hash.toLowerCase())
           throw new IntegrityError("CHECKPOINT_MISMATCH");
       }
-      const blockNumber = await client.getBlockNumber();
-      for (const address of [config.domain.nft, config.domain.manager]) {
-        const code = await client.getBytecode({
-          address: address as Address,
-          blockNumber,
-        });
-        if (
-          !code ||
-          keccak256(code).toLowerCase() !==
-            config.codeHashes[address.toLowerCase()]?.toLowerCase()
-        )
-          throw new IntegrityError("CODE_HASH_MISMATCH");
-      }
+      // A read immediately after publication must not reuse a pre-mint head.
+      const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+      await Promise.all(
+        [config.domain.nft, config.domain.manager].map(async (address) => {
+          const code = await client.getBytecode({
+            address: address as Address,
+            blockNumber,
+          });
+          if (
+            !code ||
+            keccak256(code).toLowerCase() !==
+              config.codeHashes[address.toLowerCase()]?.toLowerCase()
+          )
+            throw new IntegrityError("CODE_HASH_MISMATCH");
+        }),
+      );
       const [mappedTokenId, nftExists, initialized, metadata] =
         await Promise.all([
           read(

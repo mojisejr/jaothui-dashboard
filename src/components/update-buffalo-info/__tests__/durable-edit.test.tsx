@@ -894,3 +894,82 @@ test("dismissing a completed edit stays dismissed after a stale query snapshot",
   expect(screen.queryByText("กำลังรอบล็อกเชนยืนยัน")).not.toBeInTheDocument();
   expect(mockAdvance).not.toHaveBeenCalled();
 });
+
+test("paused edits require a manual continuation, including after another status read", async () => {
+  jest.useFakeTimers();
+  try {
+    const paused = {
+      ...baseJob,
+      state: "READY",
+      reason: "INTEGRITY_WRITES_PAUSED",
+      steps: [{ kind: "batch", state: "RESERVED" }],
+    };
+    mockJobs = [paused];
+    mockView = paused;
+    mockAdvance
+      .mockReset()
+      .mockImplementation(() => new Promise(() => undefined));
+    const page = render(<DurableEdit />);
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    mockView = { ...paused };
+    page.rerender(<DurableEdit />);
+    await act(async () => {
+      jest.advanceTimersByTime(5000);
+    });
+    expect(mockAdvance).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "ดำเนินการต่อรายการเดิม" }),
+    );
+    expect(mockAdvance).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a queued DNA restore shows its position and a newer view wins over a late advance", async () => {
+  jest.useFakeTimers();
+  try {
+    const waiting = {
+      ...baseJob,
+      state: "READY",
+      reason: "WALLET_QUEUE_BUSY",
+      queueAhead: 2,
+      steps: [...baseJob.steps, { kind: "dna_restore", state: "RESERVED" }],
+    };
+    mockJobs = [waiting];
+    mockView = waiting;
+    let finish!: (job: typeof waiting) => void;
+    mockAdvance.mockReset().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const page = render(<DurableEdit />);
+    expect(
+      screen.getByRole("heading", { name: /รอคิวลงนาม/ }),
+    ).toHaveTextContent("คืนข้อมูล DNA");
+    expect(screen.getByText(/มี 2 รายการก่อนหน้า/)).toBeInTheDocument();
+    await act(async () => {
+      jest.advanceTimersByTime(2100);
+    });
+    expect(mockAdvance).toHaveBeenCalledTimes(1);
+    mockView = { ...baseJob, state: "CHAIN_STEPS", version: 6 };
+    page.rerender(<DurableEdit />);
+    await act(async () => {
+      finish({ ...waiting, version: 5 });
+    });
+    expect(screen.queryByText(/รอคิวลงนาม/)).not.toBeInTheDocument();
+    await act(async () => {
+      jest.advanceTimersByTime(400);
+    });
+    expect(mockAdvance).toHaveBeenLastCalledWith({
+      id: baseJob.id,
+      version: 6,
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+});

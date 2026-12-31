@@ -104,3 +104,97 @@ test("production-compatible Supabase port uses no-overwrite and preserves permis
   });
   expect(await storage.get("buffalo/2.jpg")).toBeNull();
 });
+
+test("authenticated alias reads bypass a stale intermediary without changing the public URL or replaying writes", async () => {
+  const { freshAliasFetch } = await import("../storage");
+  const spy = jest
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response("ok"));
+  try {
+    const read = freshAliasFetch("http://127.0.0.1:18663", "slipstorage");
+    const base = "http://127.0.0.1:18663/storage/v1/object/slipstorage/";
+    const options = { method: "GET", headers: { authorization: "synthetic" } };
+    for (const name of ["buffalo/1.jpg", "buffalo/1.jpg", "json/1.json"])
+      await read(base + name, options);
+    const urls = spy.mock.calls.map(([x]) => new URL(String(x)));
+    expect(
+      new Set(urls.map((u) => u.searchParams.get("cacheNonce"))).size,
+    ).toBe(3);
+    expect(spy.mock.calls[0]?.[1]).toMatchObject({
+      ...options,
+      cache: "no-store",
+      redirect: "error",
+    });
+    for (const [url, method] of [
+      [base + "operations/abc/source.jpg", "GET"],
+      [base + "json/1.json", "POST"],
+      [base.replace("/object/", "/object/public/") + "buffalo/1.jpg", "GET"],
+    ]) {
+      await read(url!, { method: method! });
+      expect(spy.mock.calls.at(-1)?.[0]).toBe(url);
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("Supabase adapter reads current alias bytes immediately after overwrite when the old URL is cached", async () => {
+  const { freshAliasFetch } = await import("../storage");
+  const { createClient } = await import("@supabase/supabase-js");
+  const root = "http://127.0.0.1:18663";
+  let current = "old";
+  const cache = new Map<string, string>();
+  const spy = jest
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe(root);
+      if (init?.method === "POST") {
+        current = String(init.body);
+        return new Response(
+          JSON.stringify({ Key: "slipstorage/buffalo/1.jpg" }),
+        );
+      }
+      if (!cache.has(url.href)) cache.set(url.href, current);
+      return new Response(cache.get(url.href));
+    });
+  try {
+    const client = createClient(root, "synthetic", {
+      global: { fetch: freshAliasFetch(root, "slipstorage") },
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+    const storage = supabaseAssetStorage(client, "slipstorage");
+    const key = "buffalo/1.jpg";
+    expect((await storage.get(key))?.toString()).toBe("old");
+    await storage.replaceAlias!(
+      key,
+      Buffer.from("new"),
+      "image/jpeg",
+      contentHash(Buffer.from("old")),
+    );
+    expect((await storage.get(key))?.toString()).toBe("new");
+    await storage.replaceAlias!(
+      key,
+      Buffer.from("new"),
+      "image/jpeg",
+      contentHash(Buffer.from("old")),
+    );
+    expect(
+      spy.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+    await expect(
+      storage.replaceAlias!(
+        key,
+        Buffer.from("wrong"),
+        "image/jpeg",
+        contentHash(Buffer.from("old")),
+      ),
+    ).rejects.toThrow("ALIAS_BASELINE_CHANGED");
+  } finally {
+    spy.mockRestore();
+  }
+});

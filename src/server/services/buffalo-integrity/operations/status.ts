@@ -5,7 +5,11 @@ export type StatusStep = Pick<Step, "kind" | "state" | "hash" | "receipt"> & {
   hasSignedBytes: boolean;
 };
 /** Shared whitelist for a detail read and a single-statement inventory snapshot. */
-export function operationStatus(operation: Operation, steps: StatusStep[]) {
+export function operationStatus(
+  operation: Operation,
+  steps: StatusStep[],
+  queueAhead?: number,
+) {
   const canResume = ![
     "DRAFT",
     "COMPLETED",
@@ -31,6 +35,7 @@ export function operationStatus(operation: Operation, steps: StatusStep[]) {
   // Whitelist DTO. Signed bytes, calldata, plan, complete intent and private RPC errors stay server-only.
   return {
     id: operation.id,
+    ...(queueAhead !== undefined ? { queueAhead } : {}),
     state: operation.state,
     version: operation.version,
     microchip:

@@ -55,7 +55,7 @@ export function createBuffaloEditRouter(
       .mutation(({ input }) =>
         safe(async () => {
           const r = factory();
-          await r.engine.prepare(input.id, sharedAccount(), input.version);
+          await r.engine.prepareOnly(input.id, sharedAccount(), input.version);
           return r.workflow.view(input.id, sharedAccount(), r.engine);
         }),
       ),
@@ -71,7 +71,7 @@ export function createBuffaloEditRouter(
       .mutation(({ input }) =>
         safe(async () => {
           const r = factory();
-          await r.engine.advance(
+          await r.engine.advanceOnly(
             input.id,
             sharedAccount(),
             "resume",

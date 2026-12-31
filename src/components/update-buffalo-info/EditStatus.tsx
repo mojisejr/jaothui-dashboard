@@ -1,3 +1,4 @@
+import { walletQueue } from "../buffalo-feedback/durableProgress";
 import { useEffect, useState } from "react";
 import { legacyReconstructionLines } from "../buffalo-feedback/legacy-reconstruction";
 import type { RouterOutputs } from "~/utils/api";
@@ -352,16 +353,25 @@ function describe({
             action: "resume",
             button: "ดำเนินการต่อรายการเดิม",
           };
-    case "READY":
+    case "READY": {
+      if (job.reason === "INTEGRITY_WRITES_PAUSED")
+        return {
+          title: "ระบบพักการบันทึก",
+          message: "เมื่อผู้ดูแลเปิดระบบ ให้ทำรายการเดิมต่อ",
+          phase,
+          action: "resume",
+          button: "ดำเนินการต่อรายการเดิม",
+        };
+      const queue = walletQueue(job);
       return {
-        title:
-          job.reason === "WALLET_QUEUE_BUSY"
-            ? "กำลังรอคิวลงนาม"
-            : "ตรวจคำขอแล้ว พร้อมบันทึกบนเชน",
-        message: "เปิดหน้านี้ไว้ ระบบจะทำขั้นถัดไปอัตโนมัติ",
+        title: queue
+          ? "รอคิวลงนามเพื่อ" + (steps[queue.kind] ?? "แก้ไขทะเบียน")
+          : "ตรวจคำขอแล้ว พร้อมบันทึกบนเชน",
+        message: queue?.message ?? "เปิดหน้านี้ไว้ ระบบจะทำขั้นถัดไปอัตโนมัติ",
         phase: 1,
         working: true,
       };
+    }
     case "SIGNING":
       return {
         title: "กำลังลงนามธุรกรรม",

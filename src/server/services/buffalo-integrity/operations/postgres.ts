@@ -32,6 +32,9 @@ import {
 } from "./types";
 
 type Tx = Prisma.TransactionClient;
+// Only an unsigned waiter loses its place after a closed tab. Wallet ownership
+// has its own longer lease and a signed transaction never ages out.
+const queueHeartbeatSeconds = 15;
 type OpRow = {
   id: string;
   owner: string;
@@ -486,6 +489,9 @@ export class PostgresOperationRepository implements Repository {
   ): Promise<void> {
     await this.locked(claim, async (tx) => {
       await tx.$executeRaw`UPDATE buffalo_integrity.operation SET state=${state},reason=${reason ?? null},result=COALESCE(${result === undefined ? null : JSON.stringify(result)}::jsonb,result),version=version+1,updated_at=clock_timestamp() WHERE id=${claim.id}::uuid`;
+      if (state === "READY" && reason === "WALLET_QUEUE_BUSY")
+        await tx.$executeRaw`UPDATE buffalo_integrity.step SET updated_at=clock_timestamp()
+          WHERE operation_id=${claim.id}::uuid AND state='RESERVED' AND signed_bytes IS NULL`;
       await this.event(tx, claim.id, state, {
         ...evidence,
         ...(reason ? { reason } : {}),
@@ -527,11 +533,80 @@ export class PostgresOperationRepository implements Repository {
       return step(rows[0]);
     });
   }
+  /** READY/WALLET_QUEUE_BUSY starts a ticket. Renewing only the unsigned step's
+   * timestamp preserves the operation timestamp (FIFO order) and revision.
+   * An expired ticket must rejoin at the back through a new READY transition.
+   * Use one statement snapshot for the holder and all active waiters. */
+  private async walletPosition(tx: Tx, current: Step) {
+    const [row] = await tx.$queryRaw<
+      { holder: string | null; position: number | null; waiting: number }[]
+    >`WITH holder AS (
+      SELECT w.active_step AS id
+      FROM buffalo_integrity.wallet_lease w
+      JOIN buffalo_integrity.step s ON s.id=w.active_step
+      JOIN buffalo_integrity.operation o ON o.id=s.operation_id
+      WHERE w.chain_id=${current.chainId} AND w.sender=${current.sender}
+        AND NOT (
+          w.lease_until IS NOT NULL AND w.lease_until < statement_timestamp()
+          AND (o.lease_until IS NULL OR o.lease_until < statement_timestamp())
+          AND s.state='RESERVED' AND s.signed_bytes IS NULL AND s.transaction_hash IS NULL
+          AND s.nonce IS NULL AND s.calldata_hash IS NULL AND s.transaction_envelope IS NULL
+          AND s.receipt IS NULL AND s.proof IS NULL
+        )
+    ), waiters AS (
+      SELECT s.id, row_number() OVER (ORDER BY o.updated_at, s.id) - 1 AS ahead
+      FROM buffalo_integrity.step s JOIN buffalo_integrity.operation o ON o.id=s.operation_id
+      WHERE s.chain_id=${current.chainId} AND s.sender=${current.sender}
+        AND s.state='RESERVED' AND s.signed_bytes IS NULL
+        AND o.state='READY' AND o.reason='WALLET_QUEUE_BUSY'
+        AND s.updated_at >= statement_timestamp() - ${queueHeartbeatSeconds}::int * interval '1 second'
+        AND NOT EXISTS (SELECT 1 FROM holder WHERE holder.id=s.id)
+    )
+    SELECT (SELECT id FROM holder) AS holder,
+      (SELECT ahead::int FROM waiters WHERE id=${current.id}::uuid) AS position,
+      (SELECT count(*)::int FROM waiters) AS waiting`;
+    if (!row) throw new IntegrityError("STALE_WALLET_LEASE");
+    return row;
+  }
+  async queueAhead(current: Step, renew?: Claim): Promise<number | undefined> {
+    const read = async (tx: Tx) => {
+      if (renew) {
+        const live =
+          await tx.$executeRaw`UPDATE buffalo_integrity.step SET updated_at=clock_timestamp()
+          WHERE id=${current.id}::uuid AND operation_id=${renew.id}::uuid AND state='RESERVED' AND signed_bytes IS NULL
+          AND updated_at >= statement_timestamp() - ${queueHeartbeatSeconds}::int * interval '1 second'`;
+        if (!live) return undefined;
+      }
+      const row = await this.walletPosition(tx, current);
+      if (row.holder === current.id) return 0;
+      return row.position === null
+        ? undefined
+        : row.position + (row.holder ? 1 : 0);
+    };
+    return renew ? this.locked(renew, read) : this.transaction(read);
+  }
   async wallet(claim: Claim, current: Step): Promise<WalletClaim | null> {
     return this.locked(claim, async (tx) => {
+      // Lock this exact wallet before reading eligibility. A second statement
+      // sees the committed journal of a worker that held the lock before us.
+      // WHERE false takes the conflict lock without writing a new row version.
+      await tx.$executeRaw`INSERT INTO buffalo_integrity.wallet_lease(chain_id,sender)
+        VALUES (${current.chainId},${current.sender}) ON CONFLICT(chain_id,sender)
+        DO UPDATE SET active_step=EXCLUDED.active_step WHERE false`;
+      const row = await this.walletPosition(tx, current);
+      if (row.holder && row.holder !== current.id) return null;
+      if (
+        !row.holder &&
+        !current.signedBytes &&
+        (row.position ?? row.waiting) > 0
+      )
+        return null;
       const rows = await tx.$queryRaw<
         { fence: bigint }[]
-      >`INSERT INTO buffalo_integrity.wallet_lease(chain_id,sender,active_step,fence,lease_until) VALUES (${current.chainId},${current.sender},${current.id}::uuid,1,clock_timestamp()+(${this.leaseSeconds}::double precision*interval '1 second')) ON CONFLICT(chain_id,sender) DO UPDATE SET active_step=EXCLUDED.active_step,fence=buffalo_integrity.wallet_lease.fence+1,lease_until=EXCLUDED.lease_until WHERE buffalo_integrity.wallet_lease.active_step IS NULL OR buffalo_integrity.wallet_lease.active_step=EXCLUDED.active_step RETURNING fence`;
+      >`UPDATE buffalo_integrity.wallet_lease SET active_step=${current.id}::uuid,fence=fence+1,
+        lease_until=clock_timestamp()+(${this.leaseSeconds}::double precision*interval '1 second')
+        WHERE chain_id=${current.chainId} AND sender=${current.sender}
+        RETURNING fence`;
       return rows[0]
         ? {
             chainId: current.chainId,
@@ -614,6 +689,17 @@ export class PostgresOperationRepository implements Repository {
   }
   async releaseWallet(claim: Claim, current: Step): Promise<void> {
     await this.locked(claim, async (tx) => {
+      // Rechecked mints may skip markStep but must still prove exclusive
+      // ownership of the token reservation before any subsequent action.
+      if (current.kind === "mint" && current.state === "CONFIRMED") {
+        const held = await tx.$queryRaw<{ id: string }[]>`SELECT o.id
+          FROM buffalo_integrity.operation o
+          JOIN buffalo_integrity.reservation r ON r.operation_id=o.id
+          WHERE o.id=${claim.id}::uuid AND o.actual_token IS NOT NULL
+          AND r.key=${current.chainId}::text || ':' || lower(o.domain->>'nft') || ':token:' || o.actual_token`;
+        if (!held.length)
+          throw new IntegrityError("ACTUAL_TOKEN_RESERVED_BY_OTHER");
+      }
       await tx.$executeRaw`UPDATE buffalo_integrity.wallet_lease SET active_step=NULL,lease_until=NULL WHERE chain_id=${current.chainId} AND sender=${current.sender} AND active_step=${current.id}::uuid AND EXISTS (SELECT 1 FROM buffalo_integrity.step WHERE id=${current.id}::uuid AND ((state IN ('CONFIRMED','REVERTED') AND receipt IS NOT NULL) OR (state='RESERVED' AND signed_bytes IS NULL)))`;
     });
   }

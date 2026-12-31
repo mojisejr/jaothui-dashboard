@@ -261,6 +261,8 @@ export interface Repository {
     ordinal: number,
     plan: Plan,
   ) => Promise<Step>;
+  /** A status read never renews a queue position. A live claimed advance may. */
+  queueAhead?: (step: Step, renew?: Claim) => Promise<number | undefined>;
   wallet: (claim: Claim, step: Step) => Promise<WalletClaim | null>;
   journal: (
     claim: Claim,
