@@ -148,6 +148,15 @@ export const workerCommand = z.discriminatedUnion("action", [
       worker: short(100),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal("progress"),
+      id,
+      lease,
+      phase: z.enum(["testing", "preview", "promote", "deploying"]),
+      pr: z.number().int().positive().max(999999999).optional(),
+    })
+    .strict(),
   z.object({ action: z.literal("heartbeat"), id, lease }).strict(),
   z.object({ action: z.literal("report"), text: short(12000) }).strict(),
   z

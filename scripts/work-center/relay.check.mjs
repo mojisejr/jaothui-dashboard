@@ -215,3 +215,20 @@ test("launch agent links local branch, PR and completion to one job without send
     "started\nreview\ncompleted\n",
   );
 });
+test("edit previous cards by receipt only, retry failures without repost", async () => {
+  const { updateLinks } = await import("./relay.mjs");
+  const q = [{ ...item, kind: "submitted", message: "123456789012345678" }];
+  assert.deepEqual(
+    await updateLinks(q, url, async () => new Response(null, { status: 429 })),
+    q,
+  );
+  assert.deepEqual(
+    await updateLinks(q, url, async (to, init) => {
+      assert.equal(init.method, "PATCH");
+      assert.equal(to, url + "/messages/" + q[0].message);
+      assert.ok(init.body.includes("/pull/41/files"));
+      return Response.json({ id: q[0].message });
+    }),
+    [],
+  );
+});

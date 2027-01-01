@@ -75,6 +75,8 @@ export function selectContext(job, files, expanded = false) {
     [/รางวัล/, "reward"],
     [/แข่งขัน/, "competition"],
     [/หน้าแรก/, "home"],
+    [/ข่าว|บทความ/, "news"],
+    [/เวอร์ชัน|เวอร์ชั่น|อัปเด[ตท]แอป/, "version"],
   ])
     if (test.test(desc)) terms.add(tag);
   const ranked = [];
