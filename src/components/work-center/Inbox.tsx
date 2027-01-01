@@ -21,7 +21,7 @@ import {
   secondary,
 } from "./Common";
 import { useWork } from "./WorkProvider";
-import { NightReport } from "./NightReport";
+import { NightReport, NightDigest } from "./NightReport";
 import { JobSummary, Order, reviewNumber } from "./Order";
 
 function Login({ close }: { close: () => void }) {
@@ -360,6 +360,7 @@ export function WorkHome() {
           )
         )}
       </div>
+      {work.feed && !owner && <NightDigest feed={work.feed} />}
       {canLogin && (
         <button
           type="button"
