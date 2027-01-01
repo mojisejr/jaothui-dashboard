@@ -53,6 +53,11 @@ test("fixture CLI calls reproduce metering and structured model output with no i
   let s="";process.stdin.on("data",chunk=>s+=chunk).on("end",()=>{
    if(s.includes("DO_NOT_EXPOSE"))process.exit(2);
    if(s.includes("HANG"))return setInterval(()=>{},300);
+   const notice = {type:"item.completed", item:{type:"error",message:"Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable "+String.fromCharCode(96)+"features.code_mode_host"+String.fromCharCode(96)+" and install "+String.fromCharCode(96)+"codex-code-mode-host"+String.fromCharCode(96)+"."}};
+   emit(notice);
+   if(s.includes("OTHER_FAILURE"))emit({type:"item.completed",item:{type:"error",message:"unrecognized failure"}});
+   emit({type:"turn.started"});
+   if(s.includes("LATE_NOTICE"))emit(notice);
    if(s.includes("USE_TOOLS"))emit({type:"item.started",item:{type:"command_execution"}});
    emit({type:"item.completed",item:{type:"agent_message",text:JSON.stringify({reason:"diagnostic",suggestion:"verify"})}});
    emit({type:"turn.completed",usage:{input_tokens:5,output_tokens:10,cached_input_tokens:3}});
@@ -77,6 +82,8 @@ test("fixture CLI calls reproduce metering and structured model output with no i
     usage: { input: 5, output: 10, cached: 3 },
   });
   await assert.rejects(ask("USE_TOOLS"));
+  await assert.rejects(ask("LATE_NOTICE"));
+  await assert.rejects(ask("OTHER_FAILURE"));
   await assert.rejects(ask("HANG", 240));
   const { state, save } = journal(root, "2030-06-01");
   state.job = 32;

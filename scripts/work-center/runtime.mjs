@@ -60,6 +60,10 @@ export function transport(endpoint, token) {
 
 const flags = [
   "--disable",
+  "code_mode",
+  "-c",
+  "suppress_unstable_features_warning=true",
+  "--disable",
   "code_mode_host",
   "--disable",
   "shell_tool",
@@ -259,7 +263,9 @@ export async function inspect(cfg, role, job, deadline, beat, lead) {
     },
     Math.max(0, deadline - Date.now()),
   );
-  let message, usage;
+  let message,
+    usage,
+    started = false;
   const exited = new Promise((resolve) => {
     proc.once("error", () => resolve(-1));
     proc.once("close", resolve);
@@ -268,6 +274,17 @@ export async function inspect(cfg, role, job, deadline, beat, lead) {
     proc.stdin.end(promptFor(role, job, lead));
     for await (const line of createInterface({ input: proc.stdout })) {
       const event = JSON.parse(line);
+      if (event.type === "turn.started") started = true;
+      // CLI 0.153 emits this notice when the host is intentionally disabled.
+      // Never ignore general errors, tool calls, or any error inside a turn.
+      if (
+        !started &&
+        event.type === "item.completed" &&
+        event.item?.type === "error" &&
+        event.item.message ===
+          "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`."
+      )
+        continue;
       if (event.type === "turn.completed") usage = event.usage;
       if (event.type === "error" || event.type === "turn.failed")
         throw Error("analysis failed");
