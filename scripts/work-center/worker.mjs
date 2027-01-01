@@ -125,6 +125,11 @@ export async function serve(env) {
       diagnose,
       inspect: (...args) => inspect(cfg, ...args),
     };
+    if (env.WORK_CENTER_REVIEW === "pull-request-only") {
+      const { prepare } = await import("./review.mjs");
+      ctx.prepare = (job, signal) =>
+        prepare(env.WORK_CENTER_PROJECTS, job, signal);
+    }
     if (ctx.businessPost) {
       ctx.hasBusiness = async () => {
         const response = await ctx.businessPost({ action: "waiting" });
