@@ -65,8 +65,10 @@ export function charge(ledger, day, sample, now, includeDelta = true) {
     sample.minFree > 100 - sample.used ||
     sample.minFree <= RESERVE_PERCENT ||
     sample.reset <= now ||
-    (ledger.last &&
-      (ledger.last.reset !== sample.reset ||
+    (ledger.last && // Subscription reset times can differ by a second across requests.
+      // Pin the first value so repeated rounding cannot extend the period.
+      (Math.abs((ledger.resetAnchor ?? ledger.last.reset) - sample.reset) >
+        2000 ||
         ledger.last.used > sample.used ||
         ledger.last.time > sample.time))
   )
@@ -80,6 +82,7 @@ export function charge(ledger, day, sample, now, includeDelta = true) {
       ? sample.used - ledger.last.used
       : 0;
   ledger.previousDay = day;
+  ledger.resetAnchor ??= ledger.last?.reset ?? sample.reset;
   ledger.last = sample;
   ledger.current += delta;
   ledger.total = (ledger.total ?? 0) + delta;

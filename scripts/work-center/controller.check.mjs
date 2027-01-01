@@ -291,3 +291,22 @@ test("only Business can start before night one, idle checks need no model or met
   assert.equal(h.trace.roles[0].id, 2);
   assert.equal(h.trace.roles[1].id, 1);
 });
+
+test("meter rounding jitter does not compound or hide a weekly reset", () => {
+  const now = at(1),
+    reset = at(6),
+    ledger = {};
+  const read = (offset) =>
+    charge(
+      ledger,
+      1,
+      { time: now, used: 2, minFree: 98, reset: reset + offset },
+      now,
+    );
+  assert.equal(read(0), "go");
+  assert.equal(read(1000), "go");
+  assert.equal(read(-1000), "go");
+  assert.equal(read(2000), "go");
+  assert.throws(() => read(3000));
+  assert.throws(() => read(604800000));
+});
