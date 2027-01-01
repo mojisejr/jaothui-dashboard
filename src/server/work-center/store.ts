@@ -11,6 +11,7 @@ import type {
   Notice,
   Proposal,
   Source,
+  ShiftDigest,
   State,
 } from "~/work-center/types";
 
@@ -128,6 +129,48 @@ function present(row: Row, owner: boolean, now: Date): Job {
   return out;
 }
 
+// Everyone here already has Dashboard access. Project only counters from the worker
+// report. Never forward report text, notes, job identifiers or links to staff.
+function digestReport(row?: {
+  text: string;
+  created: Date;
+}): ShiftDigest | undefined {
+  if (!row) return;
+  const { text, created } = row;
+  const header = /^กะ ([123])\/3 · \d{4}-\d{2}-\d{2}(?: · |\n|$)/.exec(text);
+  if (!header) return;
+  const stats =
+    /^ตรวจโค้ด (\d{1,3}) รอบ · เปิด PR (\d{1,4}) รายการ · รอตัดสินใจ (\d{1,4}) งาน$/m.exec(
+      text,
+    );
+  const checks =
+    text.match(
+      /^(?:หน้าเว็บ|หน้า Dashboard|หน้างาน|ข่าวในแอป|เวอร์ชันสโตร์) · (?:ผ่าน · \d+ ms|ตรวจไม่ผ่าน .*)$/gm,
+    ) ?? [];
+  const calls = /^เรียก AI (\d{1,5}) ครั้ง • /m.exec(text);
+  const latency =
+    /^JT-\d+ • รอบขอรับงานใช้เวลา (\d{1,7}) มิลลิวินาที วัดที่ตัวรับงาน 1 ครั้ง$/m.exec(
+      text,
+    );
+  const errors = /^(\d{1,4}) ครั้งที่ตรวจไม่สำเร็จ$/m.exec(text);
+  return {
+    created: created.toISOString(),
+    day: Number(header[1]),
+    ...(stats && {
+      audits: Number(stats[1]),
+      prs: Number(stats[2]),
+      decisions: Number(stats[3]),
+    }),
+    ...(calls && { calls: Number(calls[1]) }),
+    ...(latency && { latency: Number(latency[1]) }),
+    ...(errors && { errors: Number(errors[1]) }),
+    checked: checks.length,
+    passed: checks.filter((line) => line.includes(" · ผ่าน · ")).length,
+    reserved: /^หยุดเพื่อสำรองโควตา 50%$/m.test(text),
+    blocked: /^มีรายการที่ยังยืนยันผลไม่ได้/m.test(text),
+  };
+}
+
 export async function feed(owner: boolean): Promise<Feed> {
   return db.$transaction(
     async (tx) => {
@@ -145,6 +188,8 @@ export async function feed(owner: boolean): Promise<Feed> {
           >`SELECT id,version,source,title,kind,system,urgent,created,updated,state,summary,decision_until,lease_until
       FROM work_center.job WHERE source='team' ORDER BY updated DESC,id DESC LIMIT 100`;
       const notices: Notice[] = [];
+      let shiftDigest: ShiftDigest | undefined;
+      let activeInspections = 0;
       if (owner) {
         const events = await tx.$queryRaw<
           {
@@ -166,8 +211,24 @@ export async function feed(owner: boolean): Promise<Feed> {
             jobId: job_id ?? undefined,
             created: created.toISOString(),
           });
+      } else {
+        const [latest] = await tx.$queryRaw<
+          { text: string | null; created: Date | null; active: number }[]
+        >`
+        SELECT r.text,r.created,j.active FROM
+          (SELECT count(*)::int AS active FROM work_center.job
+           WHERE source='oracle' AND state='active' AND lease_until>now()) j
+        LEFT JOIN (SELECT text,created FROM work_center.event WHERE actor='worker' AND kind='report' ORDER BY id DESC LIMIT 1) r ON true`;
+        activeInspections = latest?.active ?? 0;
+        if (latest?.text && latest.created)
+          shiftDigest = digestReport({
+            text: latest.text,
+            created: latest.created,
+          });
       }
       return {
+        ...(shiftDigest && { shiftDigest }),
+        ...(activeInspections && { activeInspections }),
         owner,
         now: now.toISOString(),
         jobs: rows.map((row) => present(row, owner, now)),

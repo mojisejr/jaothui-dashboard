@@ -51,7 +51,23 @@ export interface Notice {
   created: string;
   read: boolean;
 }
+export interface ShiftDigest {
+  created: string;
+  day: number;
+  calls?: number;
+  latency?: number;
+  audits?: number;
+  prs?: number;
+  decisions?: number;
+  errors?: number;
+  checked: number;
+  passed: number;
+  reserved: boolean;
+  blocked: boolean;
+}
 export interface Feed {
+  shiftDigest?: ShiftDigest;
+  activeInspections?: number;
   ownerEnabled?: boolean;
   dispatchEnabled?: boolean;
   personalCode?: boolean;

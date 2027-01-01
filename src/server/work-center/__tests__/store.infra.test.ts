@@ -65,6 +65,30 @@ const proposal: Proposal = {
     afterAll(async () => {
       await mockDb?.$disconnect();
     });
+    it("projects only numeric shift results to authenticated staff", async () => {
+      await report(
+        "กะ 1/3 · 2027-01-02 · private-owner\nJT-8 • รอบขอรับงานใช้เวลา 1707 มิลลิวินาที วัดที่ตัวรับงาน 1 ครั้ง\nเรียก AI 0 ครั้ง • รวม 6 ครั้ง",
+      );
+      expect((await feed(false)).shiftDigest).toMatchObject({
+        day: 1,
+        latency: 1707,
+        calls: 0,
+      });
+      await report(
+        "กะ 2/3 · 2027-01-03\nตรวจโค้ด 4 รอบ · เปิด PR 1 รายการ · รอตัดสินใจ 1 งาน\nหน้าเว็บ · ผ่าน · 93 ms\nหน้างาน · ตรวจไม่ผ่าน private-owner\nJT-90 · private-owner\nหยุดเพื่อสำรองโควตา 50%",
+      );
+      const publicFeed = await feed(false);
+      expect(publicFeed.shiftDigest).toMatchObject({
+        audits: 4,
+        prs: 1,
+        decisions: 1,
+        checked: 2,
+        passed: 1,
+        reserved: true,
+      });
+      expect(JSON.stringify(publicFeed)).not.toContain("private-owner");
+      expect(publicFeed.notices).toEqual([]);
+    });
     it("keeps the last read night report visible only to owners after more than 100 events", async () => {
       await report("private shift summary");
       await readNotices((await feed(true)).notices.map((n) => n.id));

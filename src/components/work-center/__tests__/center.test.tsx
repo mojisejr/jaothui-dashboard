@@ -391,30 +391,28 @@ it("anchors Discord links after the authorized feed loads without opening a deci
 
 it("shows night work above the queue with trusted PR links only, without expanding the log", async () => {
   const link = "https://github.com/mojisejr/jaothui-mobile/pull/87";
-  jest
-    .mocked(getFeed)
-    .mockResolvedValue({
-      ...feed,
-      jobs: [
-        {
-          ...job,
-          system: "mobile",
-          source: "oracle",
-          state: "paused",
-          summary: "รอรีวิว PR #87 · ยังไม่ได้รวมโค้ด",
-          checkpoint: link + "\nchecks",
-        },
-      ],
-      notices: [
-        {
-          id: 200,
-          kind: "report",
-          read: false,
-          created: job.updated,
-          text: "กะ 2/3 · 2027-01-03\nตรวจโค้ด 1 รอบ · เปิด PR 1 รายการ · รอตัดสินใจ 0 งาน\nJT-42 · mobile · ค้นหาควาย · รอรีวิว PR #87\nเรียก AI 1 ครั้ง • รวม 7 ครั้ง",
-        },
-      ],
-    });
+  jest.mocked(getFeed).mockResolvedValue({
+    ...feed,
+    jobs: [
+      {
+        ...job,
+        system: "mobile",
+        source: "oracle",
+        state: "paused",
+        summary: "รอรีวิว PR #87 · ยังไม่ได้รวมโค้ด",
+        checkpoint: link + "\nchecks",
+      },
+    ],
+    notices: [
+      {
+        id: 200,
+        kind: "report",
+        read: false,
+        created: job.updated,
+        text: "กะ 2/3 · 2027-01-03\nตรวจโค้ด 1 รอบ · เปิด PR 1 รายการ · รอตัดสินใจ 0 งาน\nJT-42 · mobile · ค้นหาควาย · รอรีวิว PR #87\nเรียก AI 1 ครั้ง • รวม 7 ครั้ง",
+      },
+    ],
+  });
   inbox();
   const panel = await screen.findByRole("region", { name: "รายงานกะกลางคืน" });
   expect(panel).toHaveTextContent("ตรวจโค้ด 1 รอบ");
@@ -429,20 +427,18 @@ it("shows night work above the queue with trusted PR links only, without expandi
   ).toBeTruthy();
 });
 it("explains the previous pilot result without displaying yesterday's business backlog", async () => {
-  jest
-    .mocked(getFeed)
-    .mockResolvedValue({
-      ...feed,
-      notices: [
-        {
-          id: 901,
-          kind: "report",
-          created: job.updated,
-          read: true,
-          text: "กะ 1/3 · 2027-01-02 · ตรวจงานและเปิด PR ให้รีวิว\nกลางวันก่อนหน้า JT-7 รายการเก่า\nJT-8 • รอบขอรับงานใช้เวลา 1707 มิลลิวินาที วัดที่ตัวรับงาน 1 ครั้ง\nเรียก AI 0 ครั้ง • รวม 6 ครั้ง",
-        },
-      ],
-    });
+  jest.mocked(getFeed).mockResolvedValue({
+    ...feed,
+    notices: [
+      {
+        id: 901,
+        kind: "report",
+        created: job.updated,
+        read: true,
+        text: "กะ 1/3 · 2027-01-02 · ตรวจงานและเปิด PR ให้รีวิว\nกลางวันก่อนหน้า JT-7 รายการเก่า\nJT-8 • รอบขอรับงานใช้เวลา 1707 มิลลิวินาที วัดที่ตัวรับงาน 1 ครั้ง\nเรียก AI 0 ครั้ง • รวม 6 ครั้ง",
+      },
+    ],
+  });
   inbox();
   await screen.findByRole("region", { name: "รายงานกะกลางคืน" });
   expect(
@@ -453,23 +449,56 @@ it("explains the previous pilot result without displaying yesterday's business b
   ).toBeVisible();
 });
 it("never exposes night reports to a team session", async () => {
+  jest.mocked(getFeed).mockResolvedValue({
+    ...feed,
+    owner: false,
+    notices: [
+      {
+        id: 900,
+        kind: "report",
+        read: false,
+        created: job.updated,
+        text: "private-night",
+      },
+    ],
+  });
+  inbox();
+  await screen.findByText("แจ้งงาน");
+  expect(screen.queryByText(/private-night/)).toBeNull();
+  expect(screen.getByText(/ดูรายงานกะกลางคืน/)).toBeVisible();
+});
+
+it("shows the shift digest above intake without owner login or private data", async () => {
   jest
     .mocked(getFeed)
     .mockResolvedValue({
       ...feed,
       owner: false,
+      ownerEnabled: false,
+      shiftDigest: {
+        day: 1,
+        latency: 1707,
+        created: "2027-01-01T19:40:23Z",
+        calls: 0,
+        checked: 0,
+        passed: 0,
+        reserved: false,
+        blocked: false,
+      },
       notices: [
         {
-          id: 900,
+          id: 40,
           kind: "report",
+          text: "private-details",
+          created: "2027-01-01T19:40:23Z",
           read: false,
-          created: job.updated,
-          text: "private-night",
         },
       ],
     });
   inbox();
-  await screen.findByText("แจ้งงาน");
-  expect(screen.queryByText(/private-night/)).toBeNull();
-  expect(screen.getByText(/ดูรายงานกะกลางคืน/)).toBeVisible();
+  const panel = await screen.findByRole("region", { name: "สรุปกะกลางคืน" });
+  expect(panel).toHaveTextContent("1.71 วินาที");
+  expect(panel).toHaveTextContent("เรียก AI 0 ครั้ง");
+  expect(screen.queryByText("private-details")).toBeNull();
+  expect(screen.queryByText(/ดูรายงานกะกลางคืน/)).toBeNull();
 });
