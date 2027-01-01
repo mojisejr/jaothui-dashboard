@@ -30,7 +30,8 @@ test("private webhook, scrubbed summary, no redirects, no notifications on untru
   assert.equal(opts.redirect, "error");
   const body = JSON.parse(opts.body);
   assert.deepEqual(body.allowed_mentions.parse, []);
-  assert.match(body.content, /JT-3/);
+  assert.match(body.embeds[0].description, /JT-00003/);
+  assert.doesNotMatch(opts.body, /sensitive|@everyone/);
   assert.doesNotMatch(body.content, /sensitive|@|https/);
   chmodSync(path, 0o644);
   assert.equal(await mirror(path, send)(input), "unknown");
