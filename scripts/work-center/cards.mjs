@@ -120,7 +120,66 @@ export function jobCard({
   result.embeds[0].url = link ?? url;
   return result;
 }
-export function shiftCard({ day, main, errors }) {
+export function shiftCard({
+  day,
+  main,
+  errors,
+  audits,
+  decisions = 0,
+  reserved = false,
+  blocked = false,
+  prs = [],
+  probes = 0,
+  issues = 0,
+}) {
+  const home = "https://dboard.jaothui.com/dashboard#night-report";
+  if (
+    [audits, probes, issues, decisions].every(
+      (n) => Number.isSafeInteger(n) && n >= 0,
+    ) &&
+    Array.isArray(prs)
+  ) {
+    const links = prs
+      .filter(
+        (x) =>
+          Object.hasOwn(repos, x.system) &&
+          Number.isSafeInteger(x.pr) &&
+          x.pr > 0,
+      )
+      .map(
+        (x) =>
+          "[" +
+          systems[x.system] +
+          " #" +
+          x.pr +
+          "](https://github.com/mojisejr/jaothui-" +
+          repos[x.system] +
+          "/pull/" +
+          x.pr +
+          "/files)",
+      );
+    const alert =
+      errors || issues || decisions || reserved || blocked || !probes;
+    return card(
+      alert ? "🟠 **จบกะ · มีจุดต้องตรวจต่อ**" : "🌙 **สรุปกะกลางคืน**",
+      alert ? gold : green,
+      "ตรวจโค้ด " + audits + " รอบ · เปิด PR " + links.length + " รายการ",
+      [
+        ...(reserved ? ["หยุด AI เพื่อสำรองโควตารายสัปดาห์ 50%"] : []),
+        ...(blocked ? ["มีงานหยุดรอตรวจสอบ"] : []),
+        ...(decisions ? ["รอตัดสินใจ " + decisions + " งาน"] : []),
+        (probes
+          ? "เว็บและ API ผ่าน " + (probes - issues) + "/" + probes + " จุด"
+          : "ยังไม่ได้ตรวจเว็บและ API") +
+          " · ข้อผิดพลาด " +
+          errors +
+          " ครั้ง",
+        ...links.slice(0, 10),
+        "[เปิดรายงานบน Dashboard](" + home + ")",
+      ].join("\n"),
+      "JAOTHUI   •   คืนที่ " + day + "/3",
+    );
+  }
   const ref = main ? code(main) : null;
   return card(
     errors ? "🟠 **ตรวจไม่สำเร็จ " + errors + " ครั้ง**" : "🌙 **จบกะกลางคืน**",
@@ -128,7 +187,7 @@ export function shiftCard({ day, main, errors }) {
     ref ? "งานหลักของคืนนี้" : "คืนนี้ไม่มีงานหลัก",
     (ref ? "[" + ref + "](" + board + "#" + ref + ")  ·  " : "") +
       "[ดูรายงาน](" +
-      board +
+      home +
       ")",
     "JAOTHUI   •   คืนที่ " + day + "/3",
   );

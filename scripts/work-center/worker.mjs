@@ -13,6 +13,7 @@ import {
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { schedule, diagnose } from "./baseline.mjs";
+import { probe } from "./night.mjs";
 import { mirror } from "./discord.mjs";
 import { tick, windowAt } from "./controller.mjs";
 import { publicConfig, transport, meter, inspect } from "./runtime.mjs";
@@ -124,16 +125,24 @@ export async function serve(env) {
           ? schedule(env)
           : undefined,
       diagnose,
+      patrol:
+        env.WORK_CENTER_NIGHT === "quality-v1" &&
+        cfg.weekly &&
+        env.WORK_CENTER_REVIEW === "pull-request-only" &&
+        env.WORK_CENTER_BASELINE === "1" &&
+        !!env.WORK_CENTER_ORACLE_INBOX_TOKEN,
+      probe,
       inspect: (...args) => inspect(cfg, ...args),
     };
     if (env.WORK_CENTER_REVIEW === "pull-request-only") {
       const { prepare } = await import("./review.mjs");
-      ctx.prepare = (job, signal) =>
+      ctx.prepare = (job, signal, scope) =>
         prepare(
           env.WORK_CENTER_PROJECTS,
           job,
           signal,
           cfg.weekly && env.WORK_CENTER_PROMOTE === "verified-typos-v1",
+          scope,
         );
     }
     if (ctx.businessPost) {
