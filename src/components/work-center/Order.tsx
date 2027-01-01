@@ -34,7 +34,7 @@ export function reviewNumber(job: Job) {
     job.summary,
   )?.[1];
 }
-function reviewLink(item: Job) {
+export function reviewLink(item: Job) {
   const number = reviewNumber(item);
   const repo = {
     dashboard: "jaothui-dashboard",

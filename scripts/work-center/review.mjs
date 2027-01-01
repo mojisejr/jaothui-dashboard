@@ -1,3 +1,4 @@
+import { permitted, evidenceFor } from "./night.mjs";
 import { promote, releaseCandidate } from "./promote.mjs";
 import { repairEventLinks } from "./review-deps.mjs";
 // Ticket text and model output are data, never shell commands or repository selectors.
@@ -37,11 +38,12 @@ const sourcePath = (p) =>
   !unsafePath.test(p);
 const pii =
   /https?:|www\.|[\w.+-]+@[\w.-]+|(?:[\d๐-๙][ .-]?){8}|(?:sk-|ghp_|eyJ)[A-Za-z0-9_/-]{10}|(?:password|token|apiKey|secret)\s*[:=]\s*['"][^'"]+/i;
-export function destination(job) {
+export function destination(job, scope) {
   const target = targets.get(job.system);
   if (
     !target ||
-    !["owner", "team"].includes(job.source) ||
+    (!["owner", "team"].includes(job.source) &&
+      !(job.source === "oracle" && permitted(scope, job))) ||
     job.approval ||
     job.recovering ||
     !Number.isSafeInteger(job.id) ||
@@ -376,10 +378,15 @@ export async function submitReview({
   guard,
   save,
   promotion,
+  scope,
 }) {
-  const expected = destination(job);
+  const expected = destination(job, scope);
   if (
     !expected ||
+    (scope &&
+      (promotion ||
+        !permitted(scope, job) ||
+        changes.some((c) => !scope.paths.includes(c.path)))) ||
     Object.keys(expected).some((k) => t[k] !== expected[k]) ||
     !checks.length ||
     !changes.length
@@ -436,6 +443,12 @@ export async function submitReview({
         .slice(0, 130),
     body: [
       "งาน " + code + " รอเจ้าของรีวิว",
+      ...(scope
+        ? [
+            "ตรวจพบระหว่างกะกลางคืน • " + scope.label,
+            "ตรวจรายละเอียดและเหตุผลใน Dashboard ก่อนรวม",
+          ]
+        : []),
       "",
       ...changes.map((f) => "- `" + f.path + "`"),
       "",
@@ -480,8 +493,14 @@ export async function submitReview({
   };
 }
 
-export async function prepare(root, job, signal, allowPromotion = false) {
-  const target = destination(job);
+export async function prepare(
+  root,
+  job,
+  signal,
+  allowPromotion = false,
+  scope,
+) {
+  const target = destination(job, scope);
   if (!target) return null;
   const site = join(root, target.site);
   if (!root.startsWith("/") || realpathSync(site) !== resolve(site))
@@ -548,7 +567,9 @@ export async function prepare(root, job, signal, allowPromotion = false) {
       if (lstatSync(file).size <= 120000)
         files.set(path, readFileSync(file, "utf8"));
     }
-    const fragments = selectContext(job, files);
+    const fragments = scope
+      ? evidenceFor(scope, files, (line) => pii.test(line))
+      : selectContext(job, files);
     if (!fragments.length) {
       clean();
       return null;
@@ -557,6 +578,7 @@ export async function prepare(root, job, signal, allowPromotion = false) {
     return {
       fragments,
       expand() {
+        if (scope) return [];
         const more = selectContext(job, files, true);
         visible = more;
         return more;
@@ -568,6 +590,31 @@ export async function prepare(root, job, signal, allowPromotion = false) {
           "typescript",
         );
         const changes = changesFor(files, visible, plan, ts);
+        if (scope) {
+          if (changes.some((c) => !scope.paths.includes(c.path)))
+            throw Error("scope drift");
+          const open = await api(
+            "pulls?state=open&base=" + target.base + "&per_page=10",
+          );
+          if (!Array.isArray(open) || open.length >= 10)
+            throw Error("review overlap unknown");
+          for (const pr of open) {
+            if (!Number.isSafeInteger(pr.number)) throw Error("invalid PR");
+            const other = await api(
+              "pulls/" + pr.number + "/files?per_page=100",
+            );
+            if (
+              other.length >= 100 ||
+              other.some((f) =>
+                changes.some(
+                  (c) =>
+                    c.path === f.filename || c.path === f.previous_filename,
+                ),
+              )
+            )
+              throw Error("review overlap");
+          }
+        }
         // Private reports are never PR text. Reject verbatim copies of long report fields in the diff too.
         for (const { after } of plan.edits)
           for (const field of [job.note, job.title, job.checkpoint]) {
@@ -599,12 +646,14 @@ export async function prepare(root, job, signal, allowPromotion = false) {
             throw Error("changed during tests");
         }
         const promotion =
+          !scope &&
           allowPromotion &&
           reporting &&
           releaseCandidate(job, files, changes, ts)
             ? reporting
             : undefined;
         return submitReview({
+          scope,
           promotion,
           job,
           target,

@@ -1,3 +1,4 @@
+import { patrolSpec, authorizePatrol, slots } from "./night.mjs";
 import { baseline } from "./baseline.mjs";
 // Single-writer state. The DB lease is authoritative even if this Mac loses its journal.
 export const RESERVE_PERCENT = 50;
@@ -201,6 +202,8 @@ export async function tick(ctx) {
     errors: 0,
     first: w.minute,
   });
+  const patrol =
+    ctx.patrol === true && weekly && !!ctx.prepare && !!ctx.enqueue;
   const record = (msg) => {
     if (w.mode === "urgent")
       (shift.dayLog ??= []).push("กลางวันก่อนหน้า " + msg);
@@ -217,21 +220,38 @@ export async function tick(ctx) {
         "กะ " +
           w.day +
           "/3 · " +
-          start +
-          " · " +
-          (shift.first > 30 ? "เริ่มช้า • " : "") +
-          (ctx.prepare
-            ? "ตรวจงานและเปิด PR ให้รีวิว ยังไม่มีการปล่อยระบบ"
-            : "ตรวจอย่างเดียว ไม่มีการปล่อยระบบ"),
+          new Date(Date.parse(start + "T00:00:00Z") + (w.day - 1) * DAY)
+            .toISOString()
+            .slice(0, 10),
+        ...(patrol
+          ? [
+              "ตรวจโค้ด " +
+                (shift.audits ?? 0) +
+                " รอบ · เปิด PR " +
+                (shift.prs?.length ?? 0) +
+                " รายการ · รอตัดสินใจ " +
+                (shift.decisions ?? 0) +
+                " งาน",
+              ...(shift.probes ?? ["ไม่ได้ตรวจหน้าเว็บในกะนี้"]),
+              ...(shift.outcomes ?? []),
+              ...(state.reserveStop ? ["หยุดเพื่อสำรองโควตา 50%"] : []),
+              ...(state.pendingAnalysis || state.incident
+                ? ["มีรายการที่ยังยืนยันผลไม่ได้ ตรวจบันทึกก่อนทำต่อ"]
+                : []),
+              ...(shift.first > 30 ? ["เริ่มกะล่าช้า"] : []),
+            ]
+          : [ctx.prepare ? "ตรวจงานและเปิด PR ให้รีวิว" : "ตรวจอย่างเดียว"]),
         ...Object.entries(state.shifts)
           .filter(([, s]) => s.missed)
           .map(([n]) => "คืน " + n + " ขาดรายงาน"),
-        ...(state.shifts[w.day - 1]?.dayLog ?? []),
-        ...shift.logs,
+
         ...(w.day === 3
           ? [
               "สรุปทดลอง • งานหลัก " +
-                Object.values(state.shifts).filter((x) => x.main).length +
+                Object.values(state.shifts).reduce(
+                  (n, x) => n + (x.nightCount ?? (x.main ? 1 : 0)),
+                  0,
+                ) +
                 " • งานทีม Business " +
                 Object.values(state.shifts).reduce(
                   (n, x) => n + (x.businessCount || 0),
@@ -261,6 +281,8 @@ export async function tick(ctx) {
         w.day === 3
           ? "ปิดการทดลอง 03.00 น. ไม่มีรอบที่สี่"
           : "งานที่ต้องตรวจต่อให้เปิดจากรายการเดิม",
+        ...shift.logs,
+        ...(state.shifts[w.day - 1]?.dayLog ?? []),
       ]
         .join("\n")
         .slice(0, 11999);
@@ -278,6 +300,23 @@ export async function tick(ctx) {
             day: w.day,
             main: shift.main,
             errors: shift.errors,
+            ...(patrol
+              ? {
+                  audits: shift.audits ?? 0,
+                  decisions: shift.decisions ?? 0,
+                  reserved: !!state.reserveStop,
+                  blocked: !!(
+                    state.pendingAnalysis ||
+                    state.incident ||
+                    shift.hold
+                  ),
+                  prs: shift.prs ?? [],
+                  probes: shift.probes?.length ?? 0,
+                  issues:
+                    shift.probes?.filter((v) => v.includes("ตรวจไม่ผ่าน"))
+                      .length ?? 0,
+                }
+              : {}),
           });
         } catch {}
         save("mirror-result", { day: w.day, status });
@@ -299,7 +338,7 @@ export async function tick(ctx) {
         (state.ledger.day === w.day && state.ledger.current >= 0.5)))
   )
     return "hold";
-  const canNight = w.mode === "night" && !shift.main;
+  const canNight = w.mode === "night" && (patrol || !shift.main);
   if (!canNight && !ctx.dayEnabled) return "idle";
   // A negative hint never grants ownership. The claim transaction still checks eligibility.
   if (!canNight && ctx.hasBusiness && !(await ctx.hasBusiness())) return "idle";
@@ -400,6 +439,7 @@ export async function tick(ctx) {
       route,
     );
   }
+  // Public GETs once, even on owner-heavy nights. Never delay queued business.
   let claim = null;
   if (ctx.dayEnabled) {
     if (!ctx.businessPost) throw Error("missing Business transport");
@@ -413,10 +453,44 @@ export async function tick(ctx) {
   ) {
     night = true;
     claim = await poll(post);
+    if (!claim && patrol && !shift.probes && ctx.probe && !ctx.cancelled?.()) {
+      shift.probes = await ctx.probe();
+      save("public-checks", { day: w.day, checks: shift.probes });
+      return "idle";
+    }
   }
   const reply = (payload) => send(payload, night ? post : ctx.businessPost);
   const elapsed = performance.now() - began;
   if (!claim) {
+    if (patrol) {
+      // One intake per time slot. Persist the key before sending and the returned id before claim.
+      // On ambiguous acknowledgement reuse only that key. Never publish from an unbound job.
+      if (
+        !night ||
+        w.minute >= 135 ||
+        ctx.cancelled?.() ||
+        now() + 12 * MINUTE >= w.deadline
+      )
+        return "idle";
+      const ids = (shift.patrolIds ??= []);
+      const slot = ids.length;
+      if (
+        slot >= slots.length ||
+        w.minute < slots[slot] ||
+        (shift.nextAt ?? 0) > now()
+      )
+        return "idle";
+      if (ctx.hasBusiness && (await ctx.hasBusiness())) return "idle";
+      const spec = patrolSpec(start, w.day, slot);
+      save("patrol-intent", { day: w.day, slot, key: spec.key });
+      const id = await ctx.enqueue(spec);
+      if (!Number.isSafeInteger(id) || id <= 0 || ids.includes(id))
+        throw Error("invalid scheduled id");
+      ids.push(id);
+      shift.nextAt = now() + 10 * MINUTE;
+      record("จัดคิว JT-" + id + " · " + spec.title);
+      return "idle";
+    }
     if (
       ctx.enqueue &&
       ctx.diagnose &&
@@ -437,8 +511,14 @@ export async function tick(ctx) {
   }
   const { job, lease } = claim;
   if (!Number.isSafeInteger(job?.id) || !lease) throw Error("invalid claim");
-  if (night) shift.main = job.id;
-  else shift.businessCount = (shift.businessCount ?? 0) + 1;
+  const scope =
+    night && patrol
+      ? authorizePatrol(job, start, w.day, shift.patrolIds)
+      : null;
+  if (night) {
+    shift.main ??= job.id;
+    shift.nightCount = (shift.nightCount ?? 0) + 1;
+  } else shift.businessCount = (shift.businessCount ?? 0) + 1;
   record(
     "รับ JT-" +
       job.id +
@@ -447,12 +527,14 @@ export async function tick(ctx) {
       " เวลา " +
       new Date(now()).toISOString(),
   );
-  let result;
+  let result,
+    inspectionEvidence = [];
   const base = { id: job.id, lease };
   const deadline = Math.min(w.deadline - 30000, now() + 10 * MINUTE);
   const beat = () => reply({ action: "heartbeat", ...base });
   const sha = ctx.revision?.() ?? ctx.sha;
   if (
+    (patrol && job.source === "oracle" && !scope) ||
     job.recovering ||
     !validApproval(job, sha, now()) ||
     (night ? !["owner", "oracle"].includes(job.source) : job.source !== "team")
@@ -531,10 +613,11 @@ export async function tick(ctx) {
         }, 20000)
       : undefined;
     try {
-      if (ctx.prepare && !job.approval && job.source !== "oracle") {
+      if (ctx.prepare && !job.approval && (job.source !== "oracle" || scope)) {
         preparing = true;
         await guard();
-        draft = await ctx.prepare(job, stop.signal);
+        draft = await ctx.prepare(job, stop.signal, scope ?? undefined);
+        if (scope && !draft) throw Error("no target source");
         await heartbeat;
         await guard();
         preparing = false;
@@ -580,6 +663,13 @@ export async function tick(ctx) {
         if (!analysis?.reason?.trim() || !analysis?.suggestion?.trim())
           throw Error("missing analysis");
         reviews.push({ ...analysis, role });
+        if (scope) shift.audits = (shift.audits ?? 0) + 1;
+        if (scope)
+          inspectionEvidence = [
+            draft.base,
+            analysis.reason,
+            analysis.suggestion,
+          ];
         save("analysis", {
           day: w.day,
           role,
@@ -604,6 +694,7 @@ export async function tick(ctx) {
         // Only an explicit request for more code may spend a second pass.
         // No retry on a decision, a proposed patch or any publication attempt.
         if (
+          !scope &&
           weekly &&
           draft?.expand &&
           inspected === 1 &&
@@ -643,6 +734,18 @@ export async function tick(ctx) {
           "ตรวจงบ เวลาที่เหลือ และสิทธิ์ของคิวเดิม",
         );
       else if (
+        scope &&
+        draft &&
+        reviews[0]?.disposition === "clear" &&
+        reviews[0]?.edits?.length === 0
+      ) {
+        result = {
+          state: "completed",
+          summary:
+            "ตรวจ" + scope.label + "แล้ว · ไม่พบปัญหาที่มีหลักฐานในส่วนที่ตรวจ",
+          checkpoint: reviews[0].reason,
+        };
+      } else if (
         draft &&
         reviewed?.state === "decision" &&
         reviews[0]?.disposition === "patch"
@@ -720,6 +823,16 @@ export async function tick(ctx) {
       }
     }
   }
+  if (scope) {
+    result.checkpoint = [
+      result.checkpoint,
+      "ตรวจ " + scope.label,
+      ...scope.paths,
+      ...inspectionEvidence,
+    ]
+      .join("\n")
+      .slice(0, 12000);
+  }
   save("finish-intent", { day: w.day, id: job.id, state: result.state });
   try {
     await reply({ action: "finish", ...base, ...result });
@@ -727,6 +840,21 @@ export async function tick(ctx) {
     state.incident = true;
     record("JT-" + job.id + " ยืนยันผลไม่ได้ ห้ามส่งซ้ำ");
     throw Error("reconcile required");
+  }
+  if (patrol && w.mode === "night") {
+    const pr = Number(result.summary.match(/PR #(\d+)/)?.[1]);
+    if (pr) (shift.prs ??= []).push({ system: job.system, pr });
+    if (result.state === "decision")
+      shift.decisions = (shift.decisions ?? 0) + 1;
+    (shift.outcomes ??= []).push(
+      "JT-" +
+        job.id +
+        " · " +
+        job.system +
+        " · " +
+        (scope ? scope.label + " · " : "") +
+        result.summary,
+    );
   }
   record("JT-" + job.id + " • " + result.summary);
   return result.state;

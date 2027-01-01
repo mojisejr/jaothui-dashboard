@@ -106,3 +106,12 @@ plutil -lint scripts/work-center/com.jaothui.pilot.plist.example
 - ส่งสถานะเสร็จเมื่อ Vercel รายงาน Production สำเร็จตรง commit และหน้าเว็บหลักตอบได้ ตรวจหน้าเฉพาะจุดเพิ่มเติมเมื่อมีการเปลี่ยนพฤติกรรม
 - ใช้เลข PR ใน checkpoint และ merge-intent ใน journal ตรวจสอบกรณีค้าง หากต้องย้อนให้เปิด revert PR ที่แยกการเปลี่ยนแปลงนั้นเท่านั้น
 - ห้ามเผยแพร่ Mobile ขึ้นร้านค้าอัตโนมัติ กรณีที่ต้องใช้สิทธิ์จริงหรือยังขาดข้อมูลในการแก้ ให้หยุดพร้อมคำถามที่ชัดเจน ห้ามเดาข้อมูลหรือเขียนฐานจริงเพื่อทดสอบ
+
+### Nightly inspections during the three-night pilot
+
+Enable WORK_CENTER_NIGHT=quality-v1 only on the trusted pilot host, alongside WORK_CENTER_BASELINE=1, the Oracle-only intake credential, weekly-reserve and pull-request-only. Restart the idle worker with its existing state and start date. Remove only the night flag and restart while idle to return to the previous diagnostic routine. Keep the Mac awake, signed in and online.
+
+- The Business queue gets first claim, then owner work. When idle the worker checks five public endpoints once using anonymous GETs. It retains only the result and timing. This does not test logged-in workflows.
+- From 00:03, 00:38, 01:13 and 01:48 Bangkok time, schedule at most one inspection per slot. Late rounds are at least ten minutes apart. No new inspection after 02:15. No fourth night. Check quota before accepting work and before AI use. At or below 50% weekly remaining, stop both AI lanes. Unknown meter readings do not grant access.
+- The journal binds each returned Oracle ticket ID to its scheduled scope. Only its first unmodified claim may inspect the two named UI files in a clean checkout. One model call per inspection. Record the revision and evidence. Accept a clean finding without a patch. Require overlap checks, edit policy and project tests for a PR. No automatic deployment for self-initiated changes. Review uncertain outcomes in the original ticket and GitHub before continuing.
+- At 02:40 publish one owner report on /dashboard#night-report and mirror counts and trusted PR links to Discord. Check the journal for delivery before resending anything. No staff access to private reports.
