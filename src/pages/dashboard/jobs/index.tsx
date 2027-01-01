@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus } from "@phosphor-icons/react";
 import {
+  code,
   intakeTitle,
   primary,
   secondary,
@@ -14,6 +15,18 @@ import type { Job } from "~/work-center/types";
 export default function Jobs() {
   const work = useWork();
   const [selected, select] = useState<Job>();
+  const loaded = !work?.stale && !!work?.feed?.jobs.length;
+  useEffect(() => {
+    if (!loaded) return;
+    const jump = () => {
+      const id = window.location.hash.slice(1);
+      if (/^JT-\d{5,10}$/.test(id))
+        document.getElementById(id)?.scrollIntoView({ block: "center" });
+    };
+    jump();
+    window.addEventListener("hashchange", jump);
+    return () => window.removeEventListener("hashchange", jump);
+  }, [loaded]);
   return (
     <JobPage title="รายการงาน">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -42,7 +55,11 @@ export default function Jobs() {
       ) : (
         <ul className="space-y-3">
           {work.feed.jobs.map((job) => (
-            <li key={job.id} className="glass-card rounded-2xl p-5">
+            <li
+              key={job.id}
+              id={code(job.id)}
+              className="glass-card rounded-2xl p-5 target:ring-2 target:ring-primary-orange"
+            >
               <JobSummary job={job} />
               {work.feed?.owner && (
                 <button

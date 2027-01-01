@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { message, send, drain, snapshot, pull } from "./relay.mjs";
+import { send, drain, snapshot, pull } from "./relay.mjs";
 const item = {
   id: 100,
   job: 55,
@@ -12,11 +12,12 @@ const item = {
 };
 const url = "https://discord.com/api/webhooks/123/fake";
 test("allowlisted message and confirmed receipt, no user text or mentions", async () => {
-  assert.match(message(item), /JT-00055.*PR #41/);
-  assert.doesNotMatch(message(item), /private|everyone/);
   const result = await send(item, url, async (to, init) => {
     assert.equal(to, url + "?wait=true");
     assert.deepEqual(JSON.parse(init.body).allowed_mentions.parse, []);
+    assert.match(init.body, /JT-00055/);
+    assert.match(init.body, /PR #41/);
+    assert.doesNotMatch(init.body, /private|everyone/);
     assert.equal(init.redirect, "error");
     return Response.json({ id: "123456789012345678" });
   });

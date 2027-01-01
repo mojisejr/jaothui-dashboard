@@ -1,84 +1,16 @@
-// Only structured work-item IDs, phases and PR numbers cross the chat boundary.
-export const repos = {
-  dashboard: "dashboard",
-  mobile: "mobile",
-  web: "front",
-  event: "event",
-};
+import { jobCard, repos } from "./cards.mjs";
+export { repos };
 export const projects = {
   "jaothui-dashboard": "dashboard",
   "jaothui-frontend": "web",
   "jaothui-mobile": "mobile",
   "jaothui-event": "event",
 };
-const systems = {
-  dashboard: "Dashboard",
-  web: "Web",
-  mobile: "Mobile",
-  event: "Event",
-  other: "อื่น ๆ",
-};
-const events = {
-  submitted: "รับงานแล้ว",
-  claimed: "เริ่มทำงาน",
-  recovery: "กลับมาตรวจงานเดิม",
-  chat_start: "กำลังทำผ่าน Chat",
-  chat_decision: "รอตัดสินใจใน Chat",
-  decision: "รอคุณนนท์ตัดสินใจ",
-  completed: "เสร็จแล้ว",
-  failed: "ทำงานไม่สำเร็จ",
-  paused: "พักงานไว้",
-  approve: "อนุมัติแล้ว",
-  reject: "ปิดข้อเสนอแล้ว",
-  revise: "ขอปรับเพิ่มเติม",
-  cancel: "ยกเลิกแล้ว",
-  resume: "กลับเข้าคิว",
-  prioritize: "จัดลำดับก่อนแล้ว",
-  pause: "พักงานไว้",
-};
-export function message(item) {
-  const { job, kind, system, pr, urgent } = item;
-  if (!Number.isSafeInteger(job) || job < 1 || !Object.hasOwn(systems, system))
-    throw Error("invalid envelope");
-  const review =
-    kind === "paused" &&
-    Number.isSafeInteger(pr) &&
-    pr > 0 &&
-    Object.hasOwn(repos, system);
-  const label = review
-    ? "รอรีวิว PR #" + pr
-    : Object.hasOwn(events, kind)
-      ? events[kind]
-      : "สถานะเปลี่ยนแล้ว";
-  return [
-    "**JT-" +
-      String(job).padStart(5, "0") +
-      " · " +
-      systems[system] +
-      "**" +
-      (urgent ? " · ด่วน" : "") +
-      " · " +
-      label,
-    review
-      ? "<https://github.com/mojisejr/jaothui-" +
-        repos[system] +
-        "/pull/" +
-        pr +
-        ">"
-      : "",
-    "<https://dboard.jaothui.com/dashboard/jobs>",
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
 export async function send(item, url, request = fetch) {
   try {
     const r = await request(url + "?wait=true", {
       method: "POST",
-      body: JSON.stringify({
-        content: message(item),
-        allowed_mentions: { parse: [] },
-      }),
+      body: JSON.stringify(jobCard(item)),
       headers: { "Content-Type": "application/json" },
       redirect: "error",
       signal: AbortSignal.timeout(10000),

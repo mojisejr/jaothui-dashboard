@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { WorkProvider } from "../WorkProvider";
 import { WorkHome, WorkBell } from "../Inbox";
+import Jobs from "~/pages/dashboard/jobs/index";
 import NewJob from "~/pages/dashboard/jobs/new";
 import {
   getFeed,
@@ -360,4 +361,32 @@ it("offers the matching PR to the owner without approval, retry, or deployment c
   ).toHaveAttribute("href", url);
   expect(screen.queryByText("ทำต่อ")).toBeNull();
   expect(screen.queryByText("อนุมัติตามข้อเสนอ")).toBeNull();
+});
+
+it("anchors Discord links after the authorized feed loads without opening a decision", async () => {
+  const scroll = jest.fn();
+  const original = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  HTMLElement.prototype.scrollIntoView = scroll;
+  window.history.replaceState(null, "", "/dashboard/jobs#JT-00042");
+  try {
+    render(
+      <WorkProvider token="team">
+        <Jobs />
+      </WorkProvider>,
+    );
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    expect(document.getElementById("JT-00042")?.textContent).toContain(
+      job.title,
+    );
+    expect(decideJob).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    window.history.replaceState(null, "", "/");
+    if (original)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
 });

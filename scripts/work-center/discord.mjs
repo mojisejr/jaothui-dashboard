@@ -1,3 +1,4 @@
+import { shiftCard } from "./cards.mjs";
 import {
   openSync,
   fstatSync,
@@ -47,16 +48,10 @@ export function mirror(file, request = fetch) {
     )
       return "invalid";
     try {
-      const content = [
-        "JAOTHUI • รายงานกะ " + day + "/3",
-        main ? "รับงานหลัก JT-" + main : "ไม่ได้รับงานหลักในกะนี้",
-        "ตรวจไม่สำเร็จ " + errors + " ครั้ง",
-        "ดูรายละเอียดและเรื่องรอตัดสินใจใน Dashboard",
-      ].join("\n");
       const response = await request(secret(file) + "?wait=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+        body: JSON.stringify(shiftCard({ day, main, errors })),
         redirect: "error",
         signal: AbortSignal.timeout(5000),
       });

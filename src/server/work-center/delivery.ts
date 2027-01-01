@@ -1,3 +1,4 @@
+import { topic } from "./discord-topic";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { db } from "~/server/db";
@@ -134,7 +135,9 @@ export async function reserve() {
  INSERT INTO work_center.event(actor,kind,text)
  SELECT 'discord','delivery_review','ยืนยันการส่ง Discord ไม่ได้ · JT-'||lpad(e.job_id::text,5,'0')||' · เหตุการณ์ '||e.id
  FROM lost JOIN work_center.event e ON e.id=lost.event_id`;
-    const [row] = await tx.$queryRaw<(Envelope & { text: string })[]>`
+    const [row] = await tx.$queryRaw<
+      (Envelope & { text: string; title: string; category: string })[]
+    >`
  WITH picked AS (
  SELECT d.event_id FROM work_center.delivery d JOIN work_center.event e ON e.id=d.event_id
  WHERE d.status='pending' AND d.due<=now() AND NOT EXISTS(
@@ -144,14 +147,18 @@ export async function reserve() {
  ), changed AS (
  UPDATE work_center.delivery d SET status='sending',attempts=attempts+1,receipt=${randomUUID()}::uuid,due=now()+interval '120 seconds'
  FROM picked WHERE d.event_id=picked.event_id RETURNING d.event_id,d.receipt)
- SELECT e.id,e.kind,e.text,e.job_id AS job,j.system,j.urgent,c.receipt FROM changed c
+ SELECT e.id,e.kind,e.text,e.job_id AS job,j.system,j.urgent,j.title,j.kind AS category,c.receipt FROM changed c
  JOIN work_center.event e ON c.event_id=e.id JOIN work_center.job j ON j.id=e.job_id`;
     if (!row) return null;
-    const { text, ...safe } = row;
+    const { text, title, category, ...safe } = row;
     const pr =
       row.kind === "paused" &&
       /^รอรีวิว PR #([1-9]\d{0,8}) · ยังไม่ได้รวมโค้ด$/.exec(text);
-    return { ...safe, pr: pr ? Number(pr[1]) : null };
+    return {
+      ...safe,
+      topic: topic(title, category),
+      pr: pr ? Number(pr[1]) : null,
+    };
   });
 }
 
