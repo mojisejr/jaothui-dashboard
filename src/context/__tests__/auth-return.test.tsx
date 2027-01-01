@@ -109,3 +109,60 @@ it("clears both auth and remembered destination on explicit logout", () => {
   expect(sessionStorage.getItem("jaothui-competition-return")).toBeNull();
   expect(mockReplace).toHaveBeenLastCalledWith("/");
 });
+
+it("consumes one login once even when Next replaces its navigation function on each route", () => {
+  mockRouter.asPath = "/";
+  mockMutation.isSuccess = true;
+  mockMutation.data = "staff-jwt";
+  const view = render(
+    <AuthProvider>
+      <Child />
+    </AuthProvider>,
+  );
+  expect(mockReplace).toHaveBeenCalledTimes(1);
+  expect(mockReplace).toHaveBeenCalledWith("/dashboard");
+  try {
+    for (const path of [
+      "/dashboard",
+      "/dashboard/jobs/new",
+      "/dashboard/jobs",
+    ]) {
+      mockRouter.asPath = path;
+      mockRouter.replace = jest.fn(async () => true);
+      view.rerender(
+        <AuthProvider>
+          <Child />
+        </AuthProvider>,
+      );
+      expect(mockRouter.replace).not.toHaveBeenCalled();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "logout" }));
+    mockRouter.asPath = "/";
+    mockRouter.replace = jest.fn(async () => true);
+    view.rerender(
+      <AuthProvider>
+        <Child />
+      </AuthProvider>,
+    );
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(localStorage.getItem("jaothui-jwt")).toBeNull();
+    mockMutation.isSuccess = false;
+    mockMutation.data = undefined;
+    view.rerender(
+      <AuthProvider>
+        <Child />
+      </AuthProvider>,
+    );
+    mockMutation.isSuccess = true;
+    mockMutation.data = "second-jwt";
+    view.rerender(
+      <AuthProvider>
+        <Child />
+      </AuthProvider>,
+    );
+    expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("jaothui-jwt")).toBe("second-jwt");
+  } finally {
+    mockRouter.replace = mockReplace;
+  }
+});

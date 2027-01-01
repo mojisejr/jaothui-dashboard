@@ -4,6 +4,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { WorkProvider } from "~/components/work-center/WorkProvider";
@@ -46,6 +47,7 @@ export function AuthProvider({ children }: Props) {
   const [token, setToken] = useState<string | null>(null);
   const { replace, asPath, isReady } = useRouter();
 
+  const loginHandled = useRef(false);
   const { data, isPending, isSuccess, isError, mutate, error } =
     api.auth.login.useMutation();
 
@@ -77,7 +79,14 @@ export function AuthProvider({ children }: Props) {
   }, [isError, error]);
 
   useEffect(() => {
-    if (isSuccess && data != undefined && error == null) {
+    // Next can replace the router method on navigation while the mutation
+    // remains successful. Consume its result once, including across logout.
+    if (!isSuccess) {
+      loginHandled.current = false;
+      return;
+    }
+    if (data != undefined && error == null && !loginHandled.current) {
+      loginHandled.current = true;
       localStorage.setItem("jaothui-jwt", data);
       setToken(data);
       setAuth(true);
