@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import type { Intake, Proposal } from "~/work-center/types";
 import {
+  businessWaiting,
   submit,
   feed,
   readNotices,
@@ -63,6 +64,15 @@ const proposal: Proposal = {
     });
     afterAll(async () => {
       await mockDb?.$disconnect();
+    });
+    it("only wakes for ready business jobs", async () => {
+      expect(await businessWaiting()).toBe(false);
+      await submit("owner", { ...draft(), urgent: true });
+      expect(await businessWaiting()).toBe(false);
+      await submit("team", draft());
+      expect(await businessWaiting()).toBe(false);
+      await submit("team", draft());
+      expect(await businessWaiting()).toBe(true);
     });
     it("deduplicates submissions and protects private content", async () => {
       const data = draft();

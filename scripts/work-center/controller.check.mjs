@@ -57,7 +57,7 @@ test("stale reads, reset or quota reserve stop admission", () => {
   for (const x of [
     null,
     { ...sample, time: now - 60001 },
-    { ...sample, minFree: 82 },
+    { ...sample, minFree: 50 },
     { ...sample, reset: now - 1 },
   ])
     assert.throws(() => charge({}, 1, x, now));
@@ -195,7 +195,7 @@ test("failed and missing analyses spend durable attempts across lanes, empty pol
 test("shared reserve and freshness deny calls on both lanes", async () => {
   for (const hour of [0, 10])
     for (const patch of [
-      { minFree: 82 },
+      { minFree: 50 },
       { time: at(1, hour) - 60001 },
       { used: NaN },
     ]) {
@@ -252,4 +252,42 @@ test("half a point blocks the other lane and review before the daily hard limit"
   assert.equal(await h.run(2, 10), "hold");
   assert.equal(h.trace.roles.length, 1);
   assert.equal(h.ctx.state.ledger.total, 0.5);
+});
+
+test("50% reserve is shared, persistent, and stops a running analysis at heartbeat", async () => {
+  const h = harness();
+  const read = h.ctx.meter;
+  let free = 51;
+  h.ctx.meter = async () => ({
+    ...(await read()),
+    used: 100 - free,
+    minFree: free,
+  });
+  h.ctx.inspect = async (role, job, deadline, beat) => {
+    free = 50;
+    await beat();
+    assert.fail("should halt");
+  };
+  h.add({ source: "team", urgent: true });
+  assert.equal(await h.run(1, 8), "paused");
+  assert.equal(h.ctx.state.reserveStop, true);
+  h.ctx.state = JSON.parse(JSON.stringify(h.ctx.state));
+  free = 99;
+  h.add();
+  assert.equal(await h.run(2, 0), "hold");
+  assert.equal(h.ctx.state.calls, 1);
+});
+test("only Business can start before night one, idle checks need no model or meter", async () => {
+  const h = harness({ earlyBusiness: true, hasBusiness: async () => false });
+  h.add();
+  assert.equal(await h.run(0, 2, 59), "early");
+  assert.equal(await h.run(0, 9), "idle");
+  assert.equal(h.ctx.state.ledger.last, undefined);
+  h.ctx.hasBusiness = async () => true;
+  h.add({ source: "team", urgent: true });
+  assert.equal(await h.run(0, 9, 1), "decision");
+  assert.equal(h.trace.reports.length, 0);
+  assert.equal(await h.run(1, 0), "decision");
+  assert.equal(h.trace.roles[0].id, 2);
+  assert.equal(h.trace.roles[1].id, 1);
 });

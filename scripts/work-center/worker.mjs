@@ -125,6 +125,13 @@ export async function serve(env) {
       diagnose,
       inspect: (...args) => inspect(cfg, ...args),
     };
+    if (ctx.businessPost) {
+      ctx.hasBusiness = async () => {
+        const response = await ctx.businessPost({ action: "waiting" });
+        if (typeof response.waiting !== "boolean") throw Error("unknown queue");
+        return response.waiting;
+      };
+    }
     save("start", { pilot: cfg.start, sha: revision() });
     if (env.WORK_CENTER_LISTEN_URL) {
       try {

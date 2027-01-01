@@ -140,6 +140,7 @@ const proposal = z
   .strict();
 const lease = short(200);
 export const workerCommand = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("waiting") }).strict(),
   z
     .object({
       action: z.literal("claim"),
@@ -161,9 +162,16 @@ export const workerCommand = z.discriminatedUnion("action", [
     })
     .strict(),
 ]);
-export function inPilot(day: string | undefined, now: number, night?: boolean) {
+export function inPilot(
+  day: string | undefined,
+  now: number,
+  night?: boolean,
+  earlyBusiness = false,
+) {
   if (!day || !/^\d{4}-\d\d-\d\d$/.test(day)) return false;
   const diff = now - Date.parse(day + "T00:00:00+07:00");
+  if (earlyBusiness && night !== true && diff < 0 && diff >= -21 * 3600000)
+    return true;
   if (!(diff >= 0 && diff < 51 * 3600000)) return false;
   const minute = (diff / 60000) % 1440;
   return night === undefined || minute < 150 || (!night && minute >= 180);

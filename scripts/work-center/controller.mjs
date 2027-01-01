@@ -1,5 +1,6 @@
 import { baseline } from "./baseline.mjs";
 // Single-writer state. The DB lease is authoritative even if this Mac loses its journal.
+export const RESERVE_PERCENT = 50;
 const MINUTE = 60000;
 const DAY = 1440 * MINUTE;
 export function windowAt(start, now) {
@@ -62,7 +63,7 @@ export function charge(ledger, day, sample, now, includeDelta = true) {
     sample.used < 0 ||
     sample.used > 100 ||
     sample.minFree > 100 - sample.used ||
-    sample.minFree <= 82 ||
+    sample.minFree <= RESERVE_PERCENT ||
     sample.reset <= now ||
     (ledger.last &&
       (ledger.last.reset !== sample.reset ||
@@ -154,7 +155,19 @@ function proposeIfReady(reviews, roles, sha, job, ctx) {
 }
 export async function tick(ctx) {
   const { start, state, now, save, post } = ctx;
-  const w = windowAt(start, now());
+  const currentWindow = () => {
+    const slot = windowAt(start, now());
+    // The business-only opening day does not consume the first overnight shift.
+    if (
+      slot.day === 0 &&
+      slot.minute >= 180 &&
+      ctx.earlyBusiness &&
+      ctx.dayEnabled
+    )
+      return { ...slot, mode: "urgent" };
+    return slot;
+  };
+  const w = currentWindow();
   if (["early", "closed"].includes(w.mode)) return w.mode;
   if (state.start !== start || now() < (state.lastTick || 0))
     throw Error("state mismatch");
@@ -185,7 +198,7 @@ export async function tick(ctx) {
     return route(payload);
   };
   if (w.mode === "report" || w.mode === "urgent") {
-    if (!shift.sent && !shift.sending && w.minute >= 160) {
+    if (w.day > 0 && !shift.sent && !shift.sending && w.minute >= 160) {
       const summary = [
         "กะ " +
           w.day +
@@ -259,6 +272,7 @@ export async function tick(ctx) {
   // Both credentials share one lock, journal, daily counter and pilot counter.
   const atCallLimit = () => (shift.calls ?? 0) >= 2 || (state.calls ?? 0) >= 6;
   if (
+    state.reserveStop ||
     shift.hold ||
     state.incident ||
     state.pendingAnalysis ||
@@ -269,10 +283,22 @@ export async function tick(ctx) {
     return "hold";
   const canNight = w.mode === "night" && !shift.main;
   if (!canNight && !ctx.dayEnabled) return "idle";
-  async function check() {
+  // A negative hint never grants ownership. The claim transaction still checks eligibility.
+  if (!canNight && ctx.hasBusiness && !(await ctx.hasBusiness())) return "idle";
+  async function check(inFlight = false) {
+    if (state.reserveStop) return false;
     try {
       if (now() >= w.deadline || ctx.cancelled?.()) return false;
       const sample = await ctx.meter();
+      if (
+        Number.isFinite(sample?.minFree) &&
+        sample.minFree <= RESERVE_PERCENT
+      ) {
+        state.reserveStop = true;
+        save("reserve-stop", { day: w.day, remaining: sample.minFree });
+        record("หยุด AI ทั้งสองคิวเพื่อเก็บโควตาอย่างน้อย 50% ให้เจ้าของ");
+        return false;
+      }
       const gate = charge(
         state.ledger,
         w.day,
@@ -280,7 +306,7 @@ export async function tick(ctx) {
         now(),
         !!state.pendingAnalysis,
       );
-      state.pendingAnalysis = null;
+      if (!inFlight) state.pendingAnalysis = null;
       if (gate !== "go") {
         shift.hold = true;
         record("งดรับงานเพิ่มตามเกณฑ์โควตา " + gate);
@@ -304,7 +330,7 @@ export async function tick(ctx) {
     now() - state.ledger.last.time >= MINUTE
   )
     if (!(await check())) return "hold";
-  const current = windowAt(start, now());
+  const current = currentWindow();
   if (
     current.mode !== w.mode ||
     current.day !== w.day ||
@@ -449,7 +475,10 @@ export async function tick(ctx) {
           role,
           job,
           deadline,
-          beat,
+          async () => {
+            await beat();
+            if (!(await check(true))) throw Error("budget hold");
+          },
           reviews[0],
         );
         if (!analysis?.reason?.trim() || !analysis?.suggestion?.trim())
@@ -490,6 +519,8 @@ export async function tick(ctx) {
         "ตรวจได้ไม่ครบ ต้องทบทวนก่อนทำต่อ",
         "ตรวจการเชื่อมต่อ สิทธิ์ และเวลาที่เหลือ ไม่ได้แก้ไขระบบ",
       );
+      if (state.reserveStop)
+        result = paused("หยุด AI ตามเกณฑ์โควตา 50%", "ยังไม่ได้แก้ระบบ");
       if (!(await check())) shift.hold = true;
     }
   }
