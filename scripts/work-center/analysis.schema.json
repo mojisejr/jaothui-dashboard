@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["reason", "suggestion"],
+  "properties": {
+    "reason": { "type": "string" },
+    "suggestion": { "type": "string" }
+  }
+}

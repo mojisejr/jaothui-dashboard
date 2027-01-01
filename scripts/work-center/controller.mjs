@@ -1,0 +1,506 @@
+import { baseline } from "./baseline.mjs";
+// Single-writer state. The DB lease is authoritative even if this Mac loses its journal.
+const MINUTE = 60000;
+const DAY = 1440 * MINUTE;
+export function windowAt(start, now) {
+  const utc = Date.parse(start + "T00:00:00+07:00");
+  if (
+    !/^\d{4}-\d\d-\d\d$/.test(start) ||
+    !Number.isFinite(now) ||
+    !Number.isFinite(utc) ||
+    new Date(utc + 420 * MINUTE).toISOString().slice(0, 10) !== start
+  )
+    throw Error("invalid start");
+  const elapsed = now - utc,
+    index = Math.floor(elapsed / DAY),
+    day = index + 1,
+    minute = Math.floor((elapsed - index * DAY) / MINUTE);
+  const mode =
+    elapsed < 0
+      ? "early"
+      : elapsed >= 2 * DAY + 180 * MINUTE
+        ? "closed"
+        : minute < 150
+          ? "night"
+          : minute < 180
+            ? "report"
+            : "urgent";
+  return {
+    mode,
+    day,
+    minute,
+    deadline:
+      utc +
+      index * DAY +
+      (mode === "night" ? 160 : mode === "report" ? 180 : 1440) * MINUTE,
+  };
+}
+// This is an eligibility check only. An agent cannot use its own output as evidence.
+export function releaseAllowed(w, e) {
+  return (
+    w.mode === "night" &&
+    [2, 3].includes(w.day) &&
+    w.minute < 120 &&
+    e?.system === "dashboard" &&
+    e.risk === "green" &&
+    Boolean(e.writer && e.reviewer && e.reviewer !== e.writer) &&
+    ["approvals", "checks", "clean", "rollback", "monitor", "quota"].every(
+      (key) => e[key] === true,
+    )
+  );
+}
+// Polls and preflight establish a fresh baseline. Only meter deltas across an
+// attempted analysis belong to the pilot, including calls with no result.
+export function charge(ledger, day, sample, now, includeDelta = true) {
+  if (
+    !sample ||
+    ![sample.time, sample.reset, sample.minFree, sample.used].every(
+      Number.isFinite,
+    ) ||
+    sample.time > now ||
+    now - sample.time > MINUTE ||
+    sample.used < 0 ||
+    sample.used > 100 ||
+    sample.minFree > 100 - sample.used ||
+    sample.minFree <= 82 ||
+    sample.reset <= now ||
+    (ledger.last &&
+      (ledger.last.reset !== sample.reset ||
+        ledger.last.used > sample.used ||
+        ledger.last.time > sample.time))
+  )
+    throw Error("usage unknown");
+  if (ledger.day !== day) {
+    ledger.day = day;
+    ledger.current = 0;
+  }
+  const delta =
+    includeDelta && ledger.last && ledger.previousDay === day
+      ? sample.used - ledger.last.used
+      : 0;
+  ledger.previousDay = day;
+  ledger.last = sample;
+  ledger.current += delta;
+  ledger.total = (ledger.total ?? 0) + delta;
+  return ledger.current >= 1 || ledger.total >= 3
+    ? "stop"
+    : ledger.current >= 0.5 || ledger.total >= 2.5
+      ? "warn"
+      : "go";
+}
+export function rolesFor(job, day) {
+  const lead = job.kind === "bug" ? "Reliability" : "Performance";
+  return job.source === "team" || job.urgent || day === 1
+    ? [lead]
+    : [lead, "Quality"];
+}
+const paused = (reason, checkpoint) => ({
+  state: "paused",
+  summary: reason,
+  checkpoint,
+});
+export const DIAGNOSTIC_SCOPE =
+  "ตรวจสอบและจัดทำข้อเสนอเพิ่มเติมเท่านั้น ห้ามแก้หรือปล่อยระบบ";
+function validApproval(job, sha, stamp) {
+  const approval = job.approval;
+  // Owner decision and the subsequent single claim each increment the version.
+  return (
+    !approval ||
+    (approval.scope === DIAGNOSTIC_SCOPE &&
+      Date.parse(approval.expires) > stamp &&
+      approval.version + 2 === job.version &&
+      approval.sha === sha)
+  );
+}
+function propose(reviews, sha) {
+  const checkpoint = reviews
+    .map((r) => r.role + " — " + r.reason + "\n" + r.suggestion)
+    .join("\n");
+  return {
+    state: "decision",
+    summary: "ตรวจเบื้องต้นแล้ว รอเจ้าของพิจารณา ยังไม่มีการแก้ระบบ",
+    checkpoint,
+    proposal: {
+      reason: reviews[0].reason,
+      suggestion: reviews
+        .map((r) => r.suggestion)
+        .join("\n")
+        .slice(0, 950),
+      impact: "ข้อสังเกตจากข้อมูลแจ้งงาน ต้องตรวจหลักฐานและทดสอบซ้ำก่อนแก้จริง",
+      cost: "ยังไม่อนุมัติค่าใช้จ่าย",
+      risk: "ต้องตรวจโดยเจ้าของ",
+      scope: DIAGNOSTIC_SCOPE,
+      ...(sha ? { sha } : {}),
+    },
+  };
+}
+
+function proposeIfReady(reviews, roles, sha, job, ctx) {
+  if (reviews.length !== roles.length) return null;
+  const out = propose(reviews, sha);
+  if (
+    (ctx.revision?.() ?? ctx.sha) !== sha ||
+    !validApproval(job, sha, ctx.now())
+  ) {
+    return paused("รุ่นงานหรือสิทธิ์เปลี่ยน ต้องตรวจใหม่", out.checkpoint);
+  }
+  // Completing a diagnostic step does not prove the underlying fix was deployed.
+  if (job.approval)
+    return paused(
+      "ตรวจตามที่อนุมัติแล้ว รอผู้ดูแลรับช่วงแก้ไข",
+      out.checkpoint,
+    );
+  return out;
+}
+export async function tick(ctx) {
+  const { start, state, now, save, post } = ctx;
+  const w = windowAt(start, now());
+  if (["early", "closed"].includes(w.mode)) return w.mode;
+  if (state.start !== start || now() < (state.lastTick || 0))
+    throw Error("state mismatch");
+  state.lastTick = now();
+  state.ledger ??= {};
+  state.shifts ??= {};
+  for (let prev = 1; prev < w.day; prev++)
+    if (!state.shifts[prev]?.sent) {
+      state.shifts[prev] ??= {};
+      if (!state.shifts[prev].missed) {
+        state.shifts[prev].missed = true;
+        save("missed", { day: prev });
+      }
+    }
+  const shift = (state.shifts[w.day] ??= {
+    logs: [],
+    errors: 0,
+    first: w.minute,
+  });
+  const record = (msg) => {
+    if (w.mode === "urgent")
+      (shift.dayLog ??= []).push("กลางวันก่อนหน้า " + msg);
+    else shift.logs.push(msg);
+    save("entry", { day: w.day, msg });
+  };
+  const send = async (payload, route = post) => {
+    if (now() >= w.deadline) throw Error("cutoff");
+    return route(payload);
+  };
+  if (w.mode === "report" || w.mode === "urgent") {
+    if (!shift.sent && !shift.sending && w.minute >= 160) {
+      const summary = [
+        "กะ " +
+          w.day +
+          "/3 · " +
+          start +
+          " · " +
+          (shift.first > 30 ? "เริ่มช้า • " : "") +
+          "ตรวจอย่างเดียว ไม่มีการปล่อยระบบ",
+        ...Object.entries(state.shifts)
+          .filter(([, s]) => s.missed)
+          .map(([n]) => "คืน " + n + " ขาดรายงาน"),
+        ...(state.shifts[w.day - 1]?.dayLog ?? []),
+        ...shift.logs,
+        ...(w.day === 3
+          ? [
+              "สรุปทดลอง • งานหลัก " +
+                Object.values(state.shifts).filter((x) => x.main).length +
+                " • งานทีม Business " +
+                Object.values(state.shifts).reduce(
+                  (n, x) => n + (x.businessCount || 0),
+                  0,
+                ) +
+                " • ครั้งที่ตรวจไม่สำเร็จรวม " +
+                Object.values(state.shifts).reduce(
+                  (n, x) => n + (x.errors || 0),
+                  0,
+                ),
+            ]
+          : []),
+        ...(shift.logs.length === 0 ? ["ไม่มีงานที่รับตรวจในกะนี้"] : []),
+        shift.errors + " ครั้งที่ตรวจไม่สำเร็จ",
+        "เรียก AI " +
+          (shift.calls ?? 0) +
+          "/2 ครั้ง • รวม " +
+          (state.calls ?? 0) +
+          "/6 ครั้ง",
+        state.ledger.day === w.day && !state.pendingAnalysis
+          ? "โควตาบัญชีที่สังเกตได้เพิ่ม " +
+            state.ledger.current +
+            " จุด • รวม " +
+            state.ledger.total +
+            " จุด"
+          : "ไม่ทราบยอดโควตารอบนี้",
+        w.day === 3
+          ? "ปิดการทดลอง 03.00 น. ไม่มีรอบที่สี่"
+          : "งานที่ต้องตรวจต่อให้เปิดจากรายการเดิม",
+      ]
+        .join("\n")
+        .slice(0, 11999);
+      shift.sending = true;
+      save("report-intent", { day: w.day, summary });
+      await send({ action: "report", text: summary });
+      shift.sent = true;
+      save("reported", { day: w.day });
+      // Dashboard is authoritative. Never replay a report to recover a notification.
+      if (ctx.mirror && now() + 5500 < w.deadline && !ctx.cancelled?.()) {
+        save("mirror-intent", { day: w.day });
+        let status = "unknown";
+        try {
+          status = await ctx.mirror({
+            day: w.day,
+            main: shift.main,
+            errors: shift.errors,
+          });
+        } catch {}
+        save("mirror-result", { day: w.day, status });
+      }
+    }
+    if (w.mode === "report" || !ctx.dayEnabled) return "idle";
+  }
+  // Both credentials share one lock, journal, daily counter and pilot counter.
+  const atCallLimit = () => (shift.calls ?? 0) >= 2 || (state.calls ?? 0) >= 6;
+  if (
+    shift.hold ||
+    state.incident ||
+    state.pendingAnalysis ||
+    atCallLimit() ||
+    state.ledger.total >= 2.5 ||
+    (state.ledger.day === w.day && state.ledger.current >= 0.5)
+  )
+    return "hold";
+  const canNight = w.mode === "night" && !shift.main;
+  if (!canNight && !ctx.dayEnabled) return "idle";
+  async function check() {
+    try {
+      if (now() >= w.deadline || ctx.cancelled?.()) return false;
+      const sample = await ctx.meter();
+      const gate = charge(
+        state.ledger,
+        w.day,
+        sample,
+        now(),
+        !!state.pendingAnalysis,
+      );
+      state.pendingAnalysis = null;
+      if (gate !== "go") {
+        shift.hold = true;
+        record("งดรับงานเพิ่มตามเกณฑ์โควตา " + gate);
+      }
+      save("usage", {
+        day: w.day,
+        gate,
+        used: sample.used,
+        total: state.ledger.total,
+      });
+      return gate === "go";
+    } catch {
+      shift.hold = true;
+      record("พักงานเพราะตรวจโควตาไม่ได้หรือถึงวงเงินสำรอง");
+      return false;
+    }
+  }
+  if (
+    state.ledger.day !== w.day ||
+    !state.ledger.last ||
+    now() - state.ledger.last.time >= MINUTE
+  )
+    if (!(await check())) return "hold";
+  const current = windowAt(start, now());
+  if (
+    current.mode !== w.mode ||
+    current.day !== w.day ||
+    now() + 30000 >= w.deadline
+  )
+    return "idle";
+  // Never use the night credential as a fallback for Business. Try one job per wake.
+  let night = false;
+  let began = performance.now();
+  async function poll(route) {
+    save("poll", { day: w.day, night });
+    began = performance.now();
+    return send(
+      {
+        action: "claim",
+        worker: (night ? "jt-night-" : "jt-business-") + start,
+        night,
+      },
+      route,
+    );
+  }
+  let claim = null;
+  if (ctx.dayEnabled) {
+    if (!ctx.businessPost) throw Error("missing Business transport");
+    claim = await poll(ctx.businessPost);
+  }
+  if (
+    !claim &&
+    canNight &&
+    !ctx.cancelled?.() &&
+    windowAt(start, now()).mode === "night"
+  ) {
+    night = true;
+    claim = await poll(post);
+  }
+  const reply = (payload) => send(payload, night ? post : ctx.businessPost);
+  const elapsed = performance.now() - began;
+  if (!claim) {
+    if (
+      ctx.enqueue &&
+      ctx.diagnose &&
+      night &&
+      !shift.fallback &&
+      w.minute >= 75 &&
+      w.minute < 140 &&
+      !ctx.cancelled?.() &&
+      now() + 60000 < w.deadline
+    ) {
+      // Only on an empty queue. If the response is lost, retry with the same key.
+      const spec = baseline(start, w.day);
+      save("fallback-intent", { day: w.day, key: spec.key });
+      shift.fallback = await ctx.enqueue(spec);
+      record("ฝากงานตรวจประจำกะ JT-" + shift.fallback);
+    }
+    return "idle";
+  }
+  const { job, lease } = claim;
+  if (!Number.isSafeInteger(job?.id) || !lease) throw Error("invalid claim");
+  if (night) shift.main = job.id;
+  else shift.businessCount = (shift.businessCount ?? 0) + 1;
+  record(
+    "รับ JT-" +
+      job.id +
+      " รุ่น " +
+      job.version +
+      " เวลา " +
+      new Date(now()).toISOString(),
+  );
+  let result;
+  const base = { id: job.id, lease };
+  const deadline = Math.min(w.deadline - 30000, now() + 10 * MINUTE);
+  const beat = () => reply({ action: "heartbeat", ...base });
+  const sha = ctx.revision?.() ?? ctx.sha;
+  if (
+    job.recovering ||
+    !validApproval(job, sha, now()) ||
+    (night ? !["owner", "oracle"].includes(job.source) : job.source !== "team")
+  ) {
+    result = paused(
+      "ต้องตรวจข้อมูลเดิมก่อนทำต่อ",
+      "ตรวจสิทธิ์ รุ่นงาน ผลภายนอกและ commit ปัจจุบัน ห้ามส่งคำสั่งซ้ำ",
+    );
+  } else if (
+    job.source === "oracle" &&
+    shift.fallback === job.id &&
+    ctx.diagnose &&
+    !job.approval
+  ) {
+    try {
+      await beat();
+      const evidence = await ctx.diagnose(w.day, elapsed);
+      if (
+        ctx.cancelled?.() ||
+        now() >= deadline ||
+        (ctx.revision?.() ?? ctx.sha) !== sha ||
+        !sha
+      )
+        throw Error("stale result");
+      result = {
+        state: "completed",
+        summary: evidence,
+        checkpoint: [
+          job.title,
+          evidence,
+          sha,
+          new Date(now()).toISOString(),
+        ].join("\n"),
+      };
+    } catch {
+      shift.errors++;
+      result = paused(
+        "ตรวจประจำกะไม่ครบ ต้องทบทวนผล",
+        "ตรวจสิทธิ์ ฐานโค้ด และเวลาที่เหลือ",
+      );
+    }
+  } else {
+    const reviews = [];
+    try {
+      const roles = rolesFor(job, w.day);
+      for (const role of roles) {
+        if (
+          now() >= deadline ||
+          ctx.cancelled?.() ||
+          atCallLimit() ||
+          !validApproval(job, sha, now())
+        )
+          break;
+        await beat();
+        if (
+          !(await check()) ||
+          now() >= deadline ||
+          ctx.cancelled?.() ||
+          !validApproval(job, sha, now())
+        )
+          break;
+        // Reserve before spawning. An interrupted attempt requires reconciliation.
+        shift.calls = (shift.calls ?? 0) + 1;
+        state.calls = (state.calls ?? 0) + 1;
+        state.pendingAnalysis = { day: w.day, role, id: job.id };
+        save("inspect", { ...state.pendingAnalysis, calls: state.calls });
+        const analysis = await ctx.inspect(
+          role,
+          job,
+          deadline,
+          beat,
+          reviews[0],
+        );
+        if (!analysis?.reason?.trim() || !analysis?.suggestion?.trim())
+          throw Error("missing analysis");
+        reviews.push({ ...analysis, role });
+        save("analysis", {
+          day: w.day,
+          role,
+          id: job.id,
+          usage: analysis.usage ?? "unknown",
+        });
+        const usage = analysis.usage;
+        record(
+          "JT-" +
+            job.id +
+            " • " +
+            role +
+            " • " +
+            (usage
+              ? "token เข้า " +
+                (usage.input ?? "?") +
+                " ออก " +
+                (usage.output ?? "?")
+              : "ไม่ทราบ token รายงานนี้"),
+        );
+        if (!(await check())) break;
+      }
+      const reviewed = proposeIfReady(reviews, roles, sha, job, ctx);
+      result =
+        reviewed ??
+        paused(
+          "พักการตรวจเพื่อรักษางบหรือเวลาของกะ",
+          reviews.map((r) => r.reason).join("\n") || "ยังไม่เริ่มตรวจ",
+        );
+    } catch {
+      shift.errors++;
+      result = paused(
+        "ตรวจได้ไม่ครบ ต้องทบทวนก่อนทำต่อ",
+        "ตรวจการเชื่อมต่อ สิทธิ์ และเวลาที่เหลือ ไม่ได้แก้ไขระบบ",
+      );
+      if (!(await check())) shift.hold = true;
+    }
+  }
+  save("finish-intent", { day: w.day, id: job.id, state: result.state });
+  try {
+    await reply({ action: "finish", ...base, ...result });
+  } catch {
+    state.incident = true;
+    record("JT-" + job.id + " ยืนยันผลไม่ได้ ห้ามส่งซ้ำ");
+    throw Error("reconcile required");
+  }
+  record("JT-" + job.id + " • " + result.summary);
+  return result.state;
+}
