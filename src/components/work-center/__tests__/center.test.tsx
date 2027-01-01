@@ -337,3 +337,27 @@ it("explains manual review before saving and keeps the receipt accurate if refre
   expect(screen.getByText(/ไม่ส่งงานให้ AI/)).toBeVisible();
   expect(screen.queryByText("รับงานแล้ว")).toBeNull();
 });
+it("offers the matching PR to the owner without approval, retry, or deployment controls", async () => {
+  const url = "https://github.com/mojisejr/jaothui-dashboard/pull/234";
+  jest
+    .mocked(getFeed)
+    .mockResolvedValue({
+      ...feed,
+      jobs: [
+        {
+          ...job,
+          state: "paused",
+          proposal: undefined,
+          checkpoint: url + "\n" + "a".repeat(40),
+          summary: "รอรีวิว PR #234 · ยังไม่ได้รวมโค้ด",
+        },
+      ],
+    });
+  inbox();
+  fireEvent.click(await screen.findByText(job.title));
+  expect(
+    screen.getByRole("link", { name: "เปิด PR #234 บน GitHub" }),
+  ).toHaveAttribute("href", url);
+  expect(screen.queryByText("ทำต่อ")).toBeNull();
+  expect(screen.queryByText("อนุมัติตามข้อเสนอ")).toBeNull();
+});

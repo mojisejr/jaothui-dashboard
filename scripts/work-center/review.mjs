@@ -1,0 +1,475 @@
+import { repairEventLinks } from "./review-deps.mjs";
+// Ticket text and model output are data, never shell commands or repository selectors.
+import { createRequire } from "node:module";
+import {
+  renameSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  lstatSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { run, runChecks } from "./review-checks.mjs";
+
+const targets = new Map([
+  ["dashboard", ["jaothui-dashboard", "jaothui-dashboard", "staging"]],
+  ["event", ["jaothui-event", "jaothui-event", "staging"]],
+  ["web", ["jaothui-front", "jaothui-frontend", "staging"]],
+  ["mobile", ["jaothui-mobile", "jaothui-mobile", "main"]],
+]);
+const sensitive =
+  /\b(auth\w*|role|access control|login|token|session|cookie|password|wallet|billing|pricing|price|payment|transfer|permissions?|prod(?:uction)?|deploy\w*|migrat\w*|database|sql|supabase|prisma|schema|blockchain|mint|contract|api key|secrets?|webhook|infra|release|system.wide|all (?:apps|systems)|delete|rollback|sso|security|policy|dns|cors)\b|ลบข้อมูล|ทั้งระบบ|ทุกระบบ|ฐานข้อมูล|สิทธิ์|กำหนดสิทธิ|รหัสผ่าน|โอนเงิน|จ่ายเงิน|ชำระ|ค่าบริการ|เปลี่ยนราคา|ปรับราคา|ค่าใช้จ่าย|กระเป๋า|ธุรกรรม|กติกา|เงื่อนไขการสมัคร|ยืนยันตัวตน|แก้ทะเบียน|เปลี่ยนเจ้าของ|เปลี่ยนเลขไมโครชิป|ต้องตัดสินใจ|ขออนุมัติ|รออนุมัติ|รอเคาะ|ดีพลอย|ขึ้นโปรด/i;
+const unsafePath =
+  /(?:^|\/)(?:__\w+__|api|admin|server|scripts|workers?|auth|context|providers?|work-center|middleware|_app|_document|layout|_layout|index\.d)(?:[./]|$)|auth|wallet|billing|payment|cookie|session|login|secret|contract|signer|supabase|mint|blockchain|transaction|migration|permission|\.test\.|\.spec\.|\.d\.ts/i;
+const paths =
+  /^(?:(?:src\/)?(?:components|features|hooks|lib|utils|pages|app|photos)\/)(?:[A-Za-z0-9_\[\]().-]+\/)*[A-Za-z0-9_\[\]().-]+\.[tj]sx?$/;
+const sourcePath = (p) =>
+  typeof p === "string" &&
+  p.length < 180 &&
+  !p.includes("..") &&
+  !p.includes("/.") &&
+  paths.test(p) &&
+  !unsafePath.test(p);
+const pii =
+  /https?:|www\.|[\w.+-]+@[\w.-]+|(?:[\d๐-๙][ .-]?){8}|(?:sk-|ghp_|eyJ)[A-Za-z0-9_/-]{10}|(?:password|token|apiKey|secret)\s*[:=]\s*['"][^'"]+/i;
+export function destination(job) {
+  const target = targets.get(job.system);
+  if (
+    !target ||
+    !["owner", "team"].includes(job.source) ||
+    job.approval ||
+    job.recovering ||
+    !Number.isSafeInteger(job.id) ||
+    job.id <= 0 ||
+    !job.title?.trim() ||
+    !job.note?.trim() ||
+    job.note.length > 1800 ||
+    sensitive.test(job.title + " " + job.note)
+  )
+    return null;
+  const [repo, site, base] = target;
+  return { repo, site, base, branch: "work-center/jt-" + job.id };
+}
+
+export function selectContext(job, files) {
+  const desc = (job.title + " " + job.note).toLowerCase();
+  const terms = new Set(
+    [...new Intl.Segmenter("th", { granularity: "word" }).segment(desc)]
+      .filter((t) => t.isWordLike && t.segment.length >= 3)
+      .map((t) => t.segment),
+  );
+  for (const [test, tag] of [
+    [/ควาย/, "buffalo"],
+    [/ค้นหา/, "search"],
+    [/ใบรับรอง/, "cert"],
+    [/รูป/, "photo"],
+    [/สมัคร/, "registration"],
+    [/ส่งออก/, "export"],
+    [/รางวัล/, "reward"],
+    [/แข่งขัน/, "competition"],
+    [/หน้าแรก/, "home"],
+  ])
+    if (test.test(desc)) terms.add(tag);
+  const ranked = [];
+  for (const [path, src] of files) {
+    if (!sourcePath(path) || src.length > 100000) continue;
+    const lower = src.toLowerCase(),
+      name = path.toLowerCase();
+    let score = 0,
+      anchor = 0,
+      weight = 0;
+    for (const term of terms) {
+      const pos = lower.indexOf(term);
+      if (name.includes(term)) score += 9;
+      if (pos >= 0) {
+        score += Math.min(term.length, 7);
+        if (term.length > weight) {
+          weight = term.length;
+          anchor = pos;
+        }
+      }
+    }
+    if (!score) continue;
+    const begin = src.lastIndexOf("\n", Math.max(0, anchor - 1750)) + 1;
+    const text = src
+      .slice(begin, begin + 4300)
+      .split("\n")
+      .map((line) => (pii.test(line) ? "[omitted]" : line))
+      .join("\n");
+    ranked.push({ path, text, score });
+  }
+  return ranked
+    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+    .slice(0, 4)
+    .map(({ path, text }) => ({ path, text }));
+}
+
+const risky =
+  /https?:|\/\/|\\|@ts-|eslint-|[\u0000-\u0008\u202a-\u202e\u2066-\u2069]|\b(?:eval|require|import|export|Function|constructor|fetch|open|globalThis|window|document|location|process|credentials|storage|localStorage|postMessage|token|authorization|password|cookie|secret|dangerouslySetInnerHTML|innerHTML|href|src|srcDoc|action|onSubmit|formAction|script|iframe|webview|styleSheet|javascript|data:|url\s*\(|redirect|mutate|delete|useMutation)\b/i;
+function surface(ts, path, text) {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  if (source.parseDiagnostics.length) throw Error("syntax");
+  const protectedNodes = [];
+  function visit(n) {
+    if (
+      ts.isImportDeclaration(n) ||
+      ts.isExportDeclaration(n) ||
+      ts.isNewExpression(n) ||
+      ts.isTaggedTemplateExpression(n) ||
+      ts.isAwaitExpression(n) ||
+      ts.isThrowStatement(n) ||
+      ts.isDeleteExpression(n) ||
+      (ts.isCallExpression(n) &&
+        !/^(?:useState|useMemo|useCallback|useEffect|useRef|useReducer|useContext|useRouter|useId)$/.test(
+          n.expression.getText(source),
+        )) ||
+      (ts.isJsxAttribute(n) &&
+        /^(on[A-Z]|dangerously|href|src|action|formAction)/.test(
+          n.name.getText(source),
+        )) ||
+      (ts.isBinaryExpression(n) &&
+        n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        n.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+    )
+      protectedNodes.push(n.getText(source));
+    ts.forEachChild(n, visit);
+  }
+  visit(source);
+  return JSON.stringify(protectedNodes);
+}
+export function changesFor(
+  files,
+  context,
+  plan,
+  ts = createRequire(import.meta.url)("typescript"),
+) {
+  if (
+    plan.disposition !== "patch" ||
+    !Array.isArray(plan.edits) ||
+    plan.edits.length < 1 ||
+    plan.edits.length > 8
+  )
+    throw Error("proposal");
+  const changed = new Map();
+  let chars = 0;
+  for (const { path, before, after } of plan.edits) {
+    const original = files.get(path);
+    if (
+      !sourcePath(path) ||
+      !original ||
+      typeof before !== "string" ||
+      typeof after !== "string" ||
+      !before.trim() ||
+      before === after ||
+      !context.some((f) => f.path === path && f.text.includes(before)) ||
+      original.split(before).length !== 2 ||
+      after.includes("[omitted]") ||
+      pii.test(after) ||
+      risky.test(after) ||
+      risky.test(before) ||
+      sensitive.test(after)
+    )
+      throw Error("out of scope");
+    chars += before.length + after.length;
+    const current = changed.get(path) ?? original;
+    if (chars > 5000 || current.split(before).length !== 2)
+      throw Error("ambiguous");
+    changed.set(
+      path,
+      current.replace(before, () => after),
+    );
+  }
+  if (changed.size > 3) throw Error("too broad");
+  return Array.from(changed, ([path, content]) => {
+    const original = files.get(path);
+    if (
+      content === original ||
+      !content.trim() ||
+      surface(ts, path, original) !== surface(ts, path, content)
+    )
+      throw Error("protected boundary");
+    return { path, content };
+  });
+}
+const owner = "mojisejr";
+const label = (id) => "JT-" + String(id).padStart(5, "0");
+const sha = (x) => {
+  if (!/^[a-f0-9]{40}$/.test(x)) throw Error("unverified commit");
+  return x;
+};
+const safeEnv = {
+  PATH: "/usr/bin:/bin",
+  LANG: "en_US.UTF-8",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+};
+function github(target, signal) {
+  const gh = "/opt/homebrew/bin/gh";
+  return async (route, body) => {
+    const args = [
+      "api",
+      "--hostname",
+      "github.com",
+      "repos/" + owner + "/" + target.repo + "/" + route,
+    ];
+    if (body) args.push("--method", "POST", "--input", "-");
+    const raw = await run(gh, args, {
+      cwd: "/",
+      env: {
+        PATH: safeEnv.PATH,
+        HOME: process.env.HOME,
+        GH_PROMPT_DISABLED: "1",
+        GH_NO_UPDATE_NOTIFIER: "1",
+      },
+      input: body ? JSON.stringify(body) : "",
+      signal,
+      limit: 4000000,
+    });
+    return JSON.parse(raw);
+  };
+}
+async function baseFor(api, t) {
+  const branch = await api("branches/" + t.base);
+  if (branch.name !== t.base) throw Error("wrong branch");
+  return sha(branch.commit.sha);
+}
+async function exists(api, t) {
+  const refs = await api("git/matching-refs/heads/" + t.branch);
+  const prs = await api(
+    "pulls?state=all&head=" + owner + "%3A" + encodeURIComponent(t.branch),
+  );
+  if (!Array.isArray(refs) || !Array.isArray(prs))
+    throw Error("unknown history");
+  return refs.some((r) => r.ref === "refs/heads/" + t.branch) || prs.length > 0;
+}
+export async function submitReview({
+  job,
+  target: t,
+  base,
+  changes,
+  checks,
+  api,
+  guard,
+  save,
+}) {
+  const expected = destination(job);
+  if (
+    !expected ||
+    Object.keys(expected).some((k) => t[k] !== expected[k]) ||
+    !checks.length ||
+    !changes.length
+  )
+    throw Error("invalid route");
+  await guard();
+  if ((await exists(api, t)) || (await baseFor(api, t)) !== base)
+    throw Error("base changed or already published");
+  const parent = await api("git/commits/" + sha(base));
+  if (parent.sha !== base) throw Error("parent mismatch");
+  const tree = await api("git/trees", {
+    base_tree: sha(parent.tree.sha),
+    tree: changes.map(({ path, content }) => ({
+      path,
+      mode: "100644",
+      type: "blob",
+      content,
+    })),
+  });
+  const code = label(job.id);
+  const commit = await api("git/commits", {
+    message: "Review " + code + " (" + job.system + ")",
+    tree: sha(tree.sha),
+    parents: [base],
+  });
+  const head = sha(commit.sha);
+  if (
+    commit.tree.sha !== tree.sha ||
+    commit.parents.length !== 1 ||
+    commit.parents[0].sha !== base
+  )
+    throw Error("commit mismatch");
+  await guard();
+  if ((await baseFor(api, t)) !== base) throw Error("base moved");
+  save("pr-intent", { id: job.id, repo: t.repo, branch: t.branch, base, head });
+  const ref = await api("git/refs", {
+    ref: "refs/heads/" + t.branch,
+    sha: head,
+  });
+  if (ref.ref !== "refs/heads/" + t.branch || ref.object.sha !== head)
+    throw Error("branch unknown");
+  await guard();
+  if ((await baseFor(api, t)) !== base) throw Error("base moved");
+  const link = await api("pulls", {
+    title:
+      "[" +
+      code +
+      "] " +
+      job.system +
+      " · review " +
+      changes
+        .map((f) => f.path.split("/").pop())
+        .join(", ")
+        .slice(0, 130),
+    body: [
+      "งาน " + code + " รอเจ้าของรีวิว",
+      "",
+      ...changes.map((f) => "- `" + f.path + "`"),
+      "",
+      "ทดสอบผ่านในสำเนาแยก",
+      ...checks.map((name) => "- `" + name + "`"),
+      "",
+      "ตรวจเทียบรายละเอียดใน Dashboard ก่อนรวมโค้ด",
+    ].join("\n"),
+    head: t.branch,
+    base: t.base,
+    maintainer_can_modify: false,
+  });
+  if (
+    !Number.isSafeInteger(link.number) ||
+    link.number <= 0 ||
+    link.base.sha !== base ||
+    link.head.sha !== head ||
+    link.base.ref !== t.base ||
+    link.html_url !==
+      "https://github.com/" + owner + "/" + t.repo + "/pull/" + link.number
+  )
+    throw Error("PR unknown");
+  save("pr-created", { id: job.id, head, url: link.html_url });
+  return {
+    state: "paused",
+    summary: "รอรีวิว PR #" + link.number + " · ยังไม่ได้รวมโค้ด",
+    checkpoint: link.html_url + "\n" + head + "\n" + checks.join("\n"),
+  };
+}
+
+export async function prepare(root, job, signal) {
+  const target = destination(job);
+  if (!target) return null;
+  const site = join(root, target.site);
+  if (!root.startsWith("/") || realpathSync(site) !== resolve(site))
+    throw Error("invalid projects root");
+  const api = github(target, signal);
+  const base = await baseFor(api, target);
+  if (await exists(api, target)) throw Error("prior publication");
+  const dir = mkdtempSync("/private/tmp/jt-review-");
+  const work = join(dir, "work");
+  const clean = () => rmSync(dir, { recursive: true, force: true });
+  const git = (cwd, ...args) =>
+    run(
+      "/usr/bin/git",
+      ["-C", cwd, "-c", "core.hooksPath=/dev/null", ...args],
+      { cwd: dir, env: safeEnv, signal, limit: 5000000 },
+    );
+  try {
+    if (
+      (await git(site, "remote", "get-url", "origin")).trim() !==
+      "https://github.com/" + owner + "/" + target.repo + ".git"
+    )
+      throw Error("wrong checkout");
+    await git(
+      site,
+      "clone",
+      "--quiet",
+      "--no-checkout",
+      "--shared",
+      site,
+      work,
+    );
+    // Fetch only public code. No checkout outside this temporary clone is changed.
+    try {
+      await git(work, "cat-file", "-e", base + "^{commit}");
+    } catch {
+      await git(
+        work,
+        "fetch",
+        "--no-tags",
+        "--depth=1",
+        "https://github.com/" + owner + "/" + target.repo + ".git",
+        target.base,
+      );
+    }
+    await git(work, "checkout", "--quiet", "--detach", base);
+    if ((await git(work, "rev-parse", "HEAD")).trim() !== base)
+      throw Error("checkout drift");
+    const paths = (await git(work, "ls-files", "--stage", "-z"))
+      .split("\0")
+      .filter(Boolean);
+    const files = new Map();
+    for (const line of paths) {
+      const [meta, path] = line.split("\t");
+      if (
+        !/^100(644|755) /.test(meta) ||
+        !path ||
+        path.startsWith(".github/workflows/") ||
+        /[\n\r]/.test(path) ||
+        /(^|\/)\.env($|\.(?!.*example$))|\.(key|p12|p8)$/i.test(path)
+      )
+        throw Error("unsafe checkout");
+      if (!meta.startsWith("100644") || !sourcePath(path)) continue;
+      const file = join(work, path);
+      if (lstatSync(file).size <= 120000)
+        files.set(path, readFileSync(file, "utf8"));
+    }
+    const fragments = selectContext(job, files);
+    if (!fragments.length) {
+      clean();
+      return null;
+    }
+    return {
+      fragments,
+      base,
+      clean,
+      async publish(plan, guard, save) {
+        const ts = createRequire(join(root, "jaothui-dashboard/package.json"))(
+          "typescript",
+        );
+        const changes = changesFor(files, fragments, plan, ts);
+        // Private reports are never PR text. Reject verbatim copies of long report fields in the diff too.
+        for (const { after } of plan.edits)
+          for (const field of [job.note, job.title, job.checkpoint]) {
+            if (field?.trim().length >= 32 && after.includes(field.trim()))
+              throw Error("private field");
+          }
+        await guard();
+        for (const f of changes) writeFileSync(join(work, f.path), f.content);
+        await git(work, "diff", "--check");
+        renameSync(join(work, ".git"), join(dir, "git"));
+        // Dependencies are cloned on the same APFS volume. Never install or run lifecycle hooks.
+        const modules = join(site, "node_modules");
+        if (!lstatSync(modules).isDirectory())
+          throw Error("dependencies missing");
+        await run("/bin/cp", ["-cR", modules, join(work, "node_modules")], {
+          cwd: dir,
+          env: safeEnv,
+          signal,
+          timeout: 90000,
+        });
+        if (job.system === "event") await repairEventLinks(work, signal);
+        const checks = await runChecks(dir, job.system, guard, signal);
+        for (const f of changes) {
+          const file = join(work, f.path);
+          if (
+            !lstatSync(file).isFile() ||
+            readFileSync(file, "utf8") !== f.content
+          )
+            throw Error("changed during tests");
+        }
+        return submitReview({
+          job,
+          target,
+          base,
+          changes,
+          checks,
+          api,
+          guard,
+          save,
+        });
+      },
+    };
+  } catch (e) {
+    clean();
+    throw e;
+  }
+}

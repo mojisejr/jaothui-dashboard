@@ -209,7 +209,9 @@ export async function tick(ctx) {
           start +
           " · " +
           (shift.first > 30 ? "เริ่มช้า • " : "") +
-          "ตรวจอย่างเดียว ไม่มีการปล่อยระบบ",
+          (ctx.prepare
+            ? "ตรวจงานและเปิด PR ให้รีวิว ยังไม่มีการปล่อยระบบ"
+            : "ตรวจอย่างเดียว ไม่มีการปล่อยระบบ"),
         ...Object.entries(state.shifts)
           .filter(([, s]) => s.missed)
           .map(([n]) => "คืน " + n + " ขาดรายงาน"),
@@ -451,8 +453,49 @@ export async function tick(ctx) {
     }
   } else {
     const reviews = [];
+    const stop = new AbortController();
+    const cancelReview = () => stop.abort();
+    ctx.signal?.addEventListener("abort", cancelReview, { once: true });
+    let draft,
+      preparing = false,
+      publishing = false,
+      intent = false,
+      heartbeat;
+    const valid = () =>
+      !stop.signal.aborted &&
+      !ctx.cancelled?.() &&
+      now() + 15000 < deadline &&
+      !shift.hold &&
+      !state.reserveStop &&
+      !state.incident &&
+      (ctx.revision?.() ?? ctx.sha) === sha;
+    const guard = async () => {
+      if (!valid()) throw Error("stale review");
+      await beat();
+      if (!valid()) throw Error("stale lease");
+    };
+    // Keep a lease during local clone, validation and GitHub operations.
+    // The CLI has its own heartbeat and meter inside inspect.
+    const interval = ctx.prepare
+      ? setInterval(() => {
+          if (heartbeat || (!preparing && !publishing)) return;
+          heartbeat = guard()
+            .catch(() => stop.abort())
+            .finally(() => {
+              heartbeat = undefined;
+            });
+        }, 20000)
+      : undefined;
     try {
-      const roles = rolesFor(job, w.day);
+      if (ctx.prepare && !job.approval && job.source !== "oracle") {
+        preparing = true;
+        await guard();
+        draft = await ctx.prepare(job, stop.signal);
+        await heartbeat;
+        await guard();
+        preparing = false;
+      }
+      const roles = draft ? ["Developer"] : rolesFor(job, w.day);
       for (const role of roles) {
         if (
           now() >= deadline ||
@@ -483,6 +526,7 @@ export async function tick(ctx) {
             if (!(await check(true))) throw Error("budget hold");
           },
           reviews[0],
+          draft?.fragments,
         );
         if (!analysis?.reason?.trim() || !analysis?.suggestion?.trim())
           throw Error("missing analysis");
@@ -510,21 +554,69 @@ export async function tick(ctx) {
         if (!(await check())) break;
       }
       const reviewed = proposeIfReady(reviews, roles, sha, job, ctx);
-      result =
-        reviewed ??
-        paused(
-          "พักการตรวจเพื่อรักษางบหรือเวลาของกะ",
-          reviews.map((r) => r.reason).join("\n") || "ยังไม่เริ่มตรวจ",
+      if (draft && !valid())
+        result = paused(
+          "หยุดก่อนเปิด PR เพื่อรักษางบหรือสิทธิ์งาน",
+          "ตรวจงบ เวลาที่เหลือ และสิทธิ์ของคิวเดิม",
         );
-    } catch {
+      else if (
+        draft &&
+        reviewed?.state === "decision" &&
+        reviews[0]?.disposition === "patch"
+      ) {
+        publishing = true;
+        const releaseGuard = async () => {
+          await guard();
+          if (!(await check()) || !valid()) throw Error("review guard");
+        };
+        result = await draft.publish(reviews[0], releaseGuard, (op, data) => {
+          if (op === "pr-intent") intent = true;
+          save(op, data);
+        });
+      } else
+        result =
+          reviewed ??
+          paused(
+            "พักการตรวจเพื่อรักษางบหรือเวลาของกะ",
+            reviews.map((r) => r.reason).join("\n") || "ยังไม่เริ่มตรวจ",
+          );
+    } catch (error) {
       shift.errors++;
-      result = paused(
-        "ตรวจได้ไม่ครบ ต้องทบทวนก่อนทำต่อ",
-        "ตรวจการเชื่อมต่อ สิทธิ์ และเวลาที่เหลือ ไม่ได้แก้ไขระบบ",
-      );
+      if (intent) {
+        result = paused(
+          "ยังยืนยัน PR ไม่ได้ ให้ตรวจ GitHub ก่อนทำต่อ",
+          "ตรวจ branch work-center/jt-" +
+            job.id +
+            " และประวัติ PR ก่อน ห้ามส่งซ้ำ",
+        );
+      } else if (preparing || publishing) {
+        const summary = error?.check
+          ? "ทดสอบไม่ผ่าน ยังไม่เปิด PR"
+          : "ต้องตรวจขอบเขตหรือความพร้อมของโค้ดก่อนเปิด PR";
+        result = paused(
+          summary,
+          error?.check
+            ? "ตรวจขั้น " + error.check
+            : "ตรวจรุ่นโค้ด สิทธิ์ ขอบเขตการแก้ และรายการเดิม",
+        );
+      } else
+        result = paused(
+          "ตรวจได้ไม่ครบ ต้องทบทวนก่อนทำต่อ",
+          "ตรวจการเชื่อมต่อ สิทธิ์ และเวลาที่เหลือ ไม่ได้แก้ไขระบบ",
+        );
       if (state.reserveStop)
         result = paused("หยุด AI ตามเกณฑ์โควตา 50%", "ยังไม่ได้แก้ระบบ");
       if (!(await check())) shift.hold = true;
+    } finally {
+      clearInterval(interval);
+      ctx.signal?.removeEventListener("abort", cancelReview);
+      stop.abort();
+      await heartbeat;
+      try {
+        draft?.clean();
+      } catch {
+        save("cleanup-required", { id: job.id });
+      }
     }
   }
   save("finish-intent", { day: w.day, id: job.id, state: result.state });
