@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, posix } from "node:path";
 import { run, runChecks } from "./review-checks.mjs";
 
 const targets = new Map([
@@ -19,6 +19,8 @@ const targets = new Map([
   ["web", ["jaothui-front", "jaothui-frontend", "staging"]],
   ["mobile", ["jaothui-mobile", "jaothui-mobile", "main"]],
 ]);
+const massMessaging =
+  /broadcast|บอร์ดแคช|บรอดแคสต์|บรอดคาสต์|ส่งข้อความ.{0,24}(?:ทุกคน|ทั้งหมด|ผู้ใช้|user)/i;
 const sensitive =
   /\b(auth\w*|role|access control|login|token|session|cookie|password|wallet|billing|pricing|price|payment|transfer|permissions?|prod(?:uction)?|deploy\w*|migrat\w*|database|sql|supabase|prisma|schema|blockchain|mint|contract|api key|secrets?|webhook|infra|release|system.wide|all (?:apps|systems)|delete|rollback|sso|security|policy|dns|cors)\b|ลบข้อมูล|ทั้งระบบ|ทุกระบบ|ฐานข้อมูล|สิทธิ์|กำหนดสิทธิ|รหัสผ่าน|โอนเงิน|จ่ายเงิน|ชำระ|ค่าบริการ|เปลี่ยนราคา|ปรับราคา|ค่าใช้จ่าย|กระเป๋า|ธุรกรรม|กติกา|เงื่อนไขการสมัคร|ยืนยันตัวตน|แก้ทะเบียน|เปลี่ยนเจ้าของ|เปลี่ยนเลขไมโครชิป|ต้องตัดสินใจ|ขออนุมัติ|รออนุมัติ|รอเคาะ|ดีพลอย|ขึ้นโปรด/i;
 const unsafePath =
@@ -46,6 +48,7 @@ export function destination(job) {
     !job.title?.trim() ||
     !job.note?.trim() ||
     job.note.length > 1800 ||
+    massMessaging.test(job.title + " " + job.note) ||
     sensitive.test(job.title + " " + job.note)
   )
     return null;
@@ -53,7 +56,7 @@ export function destination(job) {
   return { repo, site, base, branch: "work-center/jt-" + job.id };
 }
 
-export function selectContext(job, files) {
+export function selectContext(job, files, expanded = false) {
   const desc = (job.title + " " + job.note).toLowerCase();
   const terms = new Set(
     [...new Intl.Segmenter("th", { granularity: "word" }).segment(desc)]
@@ -62,6 +65,8 @@ export function selectContext(job, files) {
   );
   for (const [test, tag] of [
     [/ควาย/, "buffalo"],
+    [/โหลด|ช้า|ค้าง|ลื่น/, "load"],
+    [/รายการ|โหลดข้อมูลควาย/, "list"],
     [/ค้นหา/, "search"],
     [/ใบรับรอง/, "cert"],
     [/รูป/, "photo"],
@@ -92,18 +97,101 @@ export function selectContext(job, files) {
       }
     }
     if (!score) continue;
-    const begin = src.lastIndexOf("\n", Math.max(0, anchor - 1750)) + 1;
+    let flowMatch = false;
+    if (
+      job.system === "mobile" &&
+      !/ใบรับรอง|โปรไฟล์|สมัคร|ประวัติ|หน้าแรก/.test(desc) &&
+      /โหลด|ช้า|ค้าง/.test(desc) &&
+      /ควาย/.test(desc) &&
+      /buffalo.*list/.test(name)
+    ) {
+      flowMatch = true;
+      const flow = src.search(
+        /(?:function BuffaloListScreen|function useBuffaloList|<FlatList|useQuery\s*\()/,
+      );
+      if (flow >= 0) anchor = flow;
+    }
+    ranked.push({ path, anchor, score, flow: flowMatch });
+  }
+  ranked.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  // Discard weak matches to generic words when a feature has a clear match.
+  const focus = ranked.filter((item) => item.flow);
+  const candidates = focus.length
+    ? focus
+    : ranked.filter(
+        (item) => item.score >= ranked[0].score * (expanded ? 0.5 : 0.65),
+      );
+  // Follow only local imports present in the already approved public source map.
+  const chosen = new Map();
+  const add = (item) => {
+    if (!chosen.has(item.path)) chosen.set(item.path, item);
+  };
+  for (const item of candidates.slice(0, 2)) add(item);
+  for (const item of candidates.slice(0, expanded ? 4 : 2)) {
+    let linked = 0;
+    const deps = files
+      .get(item.path)
+      .matchAll(/\bfrom\s*["'](\.{1,2}\/[^"']+|@\/[^"']+|~\/[^"']+)["']/g);
+    const links = [];
+    for (const [, specifier] of deps) {
+      const stem = specifier.startsWith(".")
+        ? posix.join(posix.dirname(item.path), specifier)
+        : "src/" + specifier.slice(2);
+      const target = [".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx"]
+        .map((ext) => stem + ext)
+        .find(
+          (p) => sourcePath(p) && files.has(p) && files.get(p).length <= 100000,
+        );
+      if (!target || chosen.has(target)) continue;
+      const itemRank = ranked.find((x) => x.path === target) ?? {
+        path: target,
+        anchor: 0,
+        score: 0,
+      };
+      links.push({
+        itemRank,
+        relevance: itemRank.score + (/\/use[A-Z]/.test(target) ? 20 : 0),
+      });
+    }
+    for (const { itemRank } of links.sort(
+      (a, b) => b.relevance - a.relevance,
+    )) {
+      add(itemRank);
+      if (++linked >= (expanded ? 3 : 1)) break;
+    }
+  }
+  for (const item of candidates) add(item);
+  let remaining = expanded ? 36000 : 12000;
+  const result = [];
+  for (const { path, anchor } of chosen.values()) {
+    if (remaining < 300 || result.length >= (expanded ? 9 : 5)) break;
+    const src = files.get(path);
+    const cap = Math.min(
+      remaining,
+      expanded
+        ? result.length < 2
+          ? 10000
+          : 4800
+        : result.length < 2
+          ? 4300
+          : 2000,
+    );
+    const begin =
+      src.lastIndexOf(
+        "\n",
+        Math.max(0, Math.min(src.length - cap, anchor - Math.floor(cap * 0.4))),
+      ) + 1;
     const text = src
-      .slice(begin, begin + 4300)
+      .slice(begin)
       .split("\n")
       .map((line) => (pii.test(line) ? "[omitted]" : line))
-      .join("\n");
-    ranked.push({ path, text, score });
+      .join("\n")
+      .slice(0, cap);
+    if (!text.trim()) continue;
+    result.push({ path, text });
+    remaining -= text.length;
   }
-  return ranked
-    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
-    .slice(0, 4)
-    .map(({ path, text }) => ({ path, text }));
+  return result;
 }
 
 const risky =
@@ -417,15 +505,21 @@ export async function prepare(root, job, signal) {
       clean();
       return null;
     }
+    let visible = fragments;
     return {
       fragments,
+      expand() {
+        const more = selectContext(job, files, true);
+        visible = more;
+        return more;
+      },
       base,
       clean,
       async publish(plan, guard, save) {
         const ts = createRequire(join(root, "jaothui-dashboard/package.json"))(
           "typescript",
         );
-        const changes = changesFor(files, fragments, plan, ts);
+        const changes = changesFor(files, visible, plan, ts);
         // Private reports are never PR text. Reject verbatim copies of long report fields in the diff too.
         for (const { after } of plan.edits)
           for (const field of [job.note, job.title, job.checkpoint]) {

@@ -52,7 +52,14 @@ export function releaseAllowed(w, e) {
 }
 // Polls and preflight establish a fresh baseline. Only meter deltas across an
 // attempted analysis belong to the pilot, including calls with no result.
-export function charge(ledger, day, sample, now, includeDelta = true) {
+export function charge(
+  ledger,
+  day,
+  sample,
+  now,
+  includeDelta = true,
+  weekly = false,
+) {
   if (
     !sample ||
     ![sample.time, sample.reset, sample.minFree, sample.used].every(
@@ -63,7 +70,9 @@ export function charge(ledger, day, sample, now, includeDelta = true) {
     sample.used < 0 ||
     sample.used > 100 ||
     sample.minFree > 100 - sample.used ||
-    sample.minFree <= RESERVE_PERCENT ||
+    (weekly
+      ? sample.used >= 100 - RESERVE_PERCENT || sample.minFree <= 0
+      : sample.minFree <= RESERVE_PERCENT) ||
     sample.reset <= now ||
     (ledger.last && // Subscription reset times can differ by a second across requests.
       // Pin the first value so repeated rounding cannot extend the period.
@@ -86,6 +95,7 @@ export function charge(ledger, day, sample, now, includeDelta = true) {
   ledger.last = sample;
   ledger.current += delta;
   ledger.total = (ledger.total ?? 0) + delta;
+  if (weekly) return "go";
   return ledger.current >= 1 || ledger.total >= 3
     ? "stop"
     : ledger.current >= 0.5 || ledger.total >= 2.5
@@ -158,6 +168,7 @@ function proposeIfReady(reviews, roles, sha, job, ctx) {
 }
 export async function tick(ctx) {
   const { start, state, now, save, post } = ctx;
+  const weekly = ctx.weekly === true;
   const currentWindow = () => {
     const slot = windowAt(start, now());
     // The business-only opening day does not consume the first overnight shift.
@@ -237,9 +248,9 @@ export async function tick(ctx) {
         shift.errors + " ครั้งที่ตรวจไม่สำเร็จ",
         "เรียก AI " +
           (shift.calls ?? 0) +
-          "/2 ครั้ง • รวม " +
+          (weekly ? " ครั้ง • รวม " : "/2 ครั้ง • รวม ") +
           (state.calls ?? 0) +
-          "/6 ครั้ง",
+          (weekly ? " ครั้ง • กันโควตาสัปดาห์ 50%" : "/6 ครั้ง"),
         state.ledger.day === w.day && !state.pendingAnalysis
           ? "โควตาบัญชีที่สังเกตได้เพิ่ม " +
             state.ledger.current +
@@ -275,33 +286,56 @@ export async function tick(ctx) {
     if (w.mode === "report" || !ctx.dayEnabled) return "idle";
   }
   // Both credentials share one lock, journal, daily counter and pilot counter.
-  const atCallLimit = () => (shift.calls ?? 0) >= 2 || (state.calls ?? 0) >= 6;
+  const atCallLimit = () =>
+    !weekly && ((shift.calls ?? 0) >= 2 || (state.calls ?? 0) >= 6);
   if (
     state.reserveStop ||
     shift.hold ||
     state.incident ||
     state.pendingAnalysis ||
     atCallLimit() ||
-    state.ledger.total >= 2.5 ||
-    (state.ledger.day === w.day && state.ledger.current >= 0.5)
+    (!weekly &&
+      (state.ledger.total >= 2.5 ||
+        (state.ledger.day === w.day && state.ledger.current >= 0.5)))
   )
     return "hold";
   const canNight = w.mode === "night" && !shift.main;
   if (!canNight && !ctx.dayEnabled) return "idle";
   // A negative hint never grants ownership. The claim transaction still checks eligibility.
   if (!canNight && ctx.hasBusiness && !(await ctx.hasBusiness())) return "idle";
+  let meterBlocked = false;
   async function check(inFlight = false) {
     if (state.reserveStop) return false;
     try {
       if (now() >= w.deadline || ctx.cancelled?.()) return false;
-      const sample = await ctx.meter();
-      if (
-        Number.isFinite(sample?.minFree) &&
-        sample.minFree <= RESERVE_PERCENT
-      ) {
+      let sample;
+      try {
+        sample = await ctx.meter();
+      } catch (error) {
+        // Two 18s meter reads plus the 15s heartbeat fit inside the 60s freshness window.
+        if (
+          !weekly ||
+          error?.message !== "meter timeout" ||
+          ctx.cancelled?.() ||
+          now() + 19000 >= w.deadline
+        )
+          throw error;
+        save("meter-retry", { day: w.day });
+        sample = await ctx.meter();
+      }
+      const remaining = weekly ? 100 - sample?.used : sample?.minFree;
+      if (Number.isFinite(remaining) && remaining <= RESERVE_PERCENT) {
         state.reserveStop = true;
-        save("reserve-stop", { day: w.day, remaining: sample.minFree });
+        save("reserve-stop", { day: w.day, remaining });
         record("หยุด AI ทั้งสองคิวเพื่อเก็บโควตาอย่างน้อย 50% ให้เจ้าของ");
+        return false;
+      }
+      // A short-window block must not latch the weekly stop. Poll again before claiming.
+      if (weekly && sample?.minFree === 0) {
+        if (!inFlight && state.pendingAnalysis) {
+          state.pendingAnalysis = null;
+          save("short-window-empty", { day: w.day });
+        }
         return false;
       }
       const gate = charge(
@@ -310,6 +344,7 @@ export async function tick(ctx) {
         sample,
         now(),
         !!state.pendingAnalysis,
+        weekly,
       );
       if (!inFlight) state.pendingAnalysis = null;
       if (gate !== "go") {
@@ -324,12 +359,20 @@ export async function tick(ctx) {
       });
       return gate === "go";
     } catch {
+      // A bad reading fences this job. The next tick must still pass preflight.
+      // Never clear a reserve stop, pending analysis or an uncertain finish here.
+      if (weekly) {
+        meterBlocked = true;
+        save("meter-unavailable", { day: w.day });
+        return false;
+      }
       shift.hold = true;
       record("พักงานเพราะตรวจโควตาไม่ได้หรือถึงวงเงินสำรอง");
       return false;
     }
   }
   if (
+    weekly ||
     state.ledger.day !== w.day ||
     !state.ledger.last ||
     now() - state.ledger.last.time >= MINUTE
@@ -465,6 +508,7 @@ export async function tick(ctx) {
       !stop.signal.aborted &&
       !ctx.cancelled?.() &&
       now() + 15000 < deadline &&
+      !meterBlocked &&
       !shift.hold &&
       !state.reserveStop &&
       !state.incident &&
@@ -496,10 +540,14 @@ export async function tick(ctx) {
         preparing = false;
       }
       const roles = draft ? ["Developer"] : rolesFor(job, w.day);
+      let evidence = draft?.fragments;
+      let followUp;
+      let inspected = 0;
       for (const role of roles) {
         if (
           now() >= deadline ||
           ctx.cancelled?.() ||
+          inspected >= 2 ||
           atCallLimit() ||
           !validApproval(job, sha, now())
         )
@@ -513,6 +561,7 @@ export async function tick(ctx) {
         )
           break;
         // Reserve before spawning. An interrupted attempt requires reconciliation.
+        inspected++;
         shift.calls = (shift.calls ?? 0) + 1;
         state.calls = (state.calls ?? 0) + 1;
         state.pendingAnalysis = { day: w.day, role, id: job.id };
@@ -525,8 +574,8 @@ export async function tick(ctx) {
             await beat();
             if (!(await check(true))) throw Error("budget hold");
           },
-          reviews[0],
-          draft?.fragments,
+          followUp ?? reviews[0],
+          evidence,
         );
         if (!analysis?.reason?.trim() || !analysis?.suggestion?.trim())
           throw Error("missing analysis");
@@ -552,8 +601,42 @@ export async function tick(ctx) {
               : "ไม่ทราบ token รายงานนี้"),
         );
         if (!(await check())) break;
+        // Only an explicit request for more code may spend a second pass.
+        // No retry on a decision, a proposed patch or any publication attempt.
+        if (
+          weekly &&
+          draft?.expand &&
+          inspected === 1 &&
+          analysis.disposition === "context" &&
+          analysis.edits?.length === 0 &&
+          valid() &&
+          now() + 60000 < deadline
+        ) {
+          const more = draft.expand();
+          if (
+            more?.some(
+              (part) =>
+                !evidence.some(
+                  (earlier) =>
+                    earlier.path === part.path &&
+                    earlier.text.includes(part.text),
+                ),
+            )
+          ) {
+            evidence = more;
+            followUp = reviews.pop();
+            save("expanded-context", { id: job.id, files: more.length });
+            roles.push("Developer");
+          }
+        }
       }
-      const reviewed = proposeIfReady(reviews, roles, sha, job, ctx);
+      const reviewed = proposeIfReady(
+        reviews,
+        followUp ? ["Developer"] : roles,
+        sha,
+        job,
+        ctx,
+      );
       if (draft && !valid())
         result = paused(
           "หยุดก่อนเปิด PR เพื่อรักษางบหรือสิทธิ์งาน",
@@ -604,9 +687,14 @@ export async function tick(ctx) {
           "ตรวจได้ไม่ครบ ต้องทบทวนก่อนทำต่อ",
           "ตรวจการเชื่อมต่อ สิทธิ์ และเวลาที่เหลือ ไม่ได้แก้ไขระบบ",
         );
-      if (state.reserveStop)
+      if (meterBlocked && !intent)
+        result = paused(
+          "ตรวจโควตาไม่สำเร็จ พักรายการนี้ไว้ก่อน",
+          "ตรวจโควตาและสถานะเดิมก่อนทำต่อ ยังไม่ได้เปิด PR",
+        );
+      if (state.reserveStop && !intent)
         result = paused("หยุด AI ตามเกณฑ์โควตา 50%", "ยังไม่ได้แก้ระบบ");
-      if (!(await check())) shift.hold = true;
+      if (!(await check()) && !weekly) shift.hold = true;
     } finally {
       clearInterval(interval);
       ctx.signal?.removeEventListener("abort", cancelReview);
