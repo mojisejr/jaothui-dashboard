@@ -8,6 +8,7 @@ import {
   Dna,
   Export,
   FileLock,
+  Megaphone,
   NewspaperClipping
 } from "@phosphor-icons/react";
 import Header from "~/components/ui/Header";
@@ -79,6 +80,12 @@ const Dashboard = () => {
               icon={<NewspaperClipping weight="duotone" />}
               href="/dashboard/news-events"
               variant="purple"
+            />
+            <DashboardCard
+              title="ประกาศในแอป"
+              icon={<Megaphone weight="duotone" />}
+              href="/dashboard/announcements"
+              variant="orange"
             />
           </CardGrid>
         </div>
