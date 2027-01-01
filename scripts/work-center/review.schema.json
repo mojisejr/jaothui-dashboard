@@ -3,7 +3,7 @@
   "additionalProperties": false,
   "required": ["disposition", "reason", "suggestion", "edits"],
   "properties": {
-    "disposition": { "type": "string", "enum": ["decision", "patch"] },
+    "disposition": { "type": "string", "enum": ["decision", "patch", "context"] },
     "reason": { "type": "string" },
     "suggestion": { "type": "string" },
     "edits": {
