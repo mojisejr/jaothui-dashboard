@@ -303,12 +303,26 @@ export async function tick(ctx) {
   if (!canNight && !ctx.dayEnabled) return "idle";
   // A negative hint never grants ownership. The claim transaction still checks eligibility.
   if (!canNight && ctx.hasBusiness && !(await ctx.hasBusiness())) return "idle";
-  let holdingLease = false;
+  let meterBlocked = false;
   async function check(inFlight = false) {
     if (state.reserveStop) return false;
     try {
       if (now() >= w.deadline || ctx.cancelled?.()) return false;
-      const sample = await ctx.meter();
+      let sample;
+      try {
+        sample = await ctx.meter();
+      } catch (error) {
+        // Two 18s meter reads plus the 15s heartbeat fit inside the 60s freshness window.
+        if (
+          !weekly ||
+          error?.message !== "meter timeout" ||
+          ctx.cancelled?.() ||
+          now() + 19000 >= w.deadline
+        )
+          throw error;
+        save("meter-retry", { day: w.day });
+        sample = await ctx.meter();
+      }
       const remaining = weekly ? 100 - sample?.used : sample?.minFree;
       if (Number.isFinite(remaining) && remaining <= RESERVE_PERCENT) {
         state.reserveStop = true;
@@ -345,8 +359,10 @@ export async function tick(ctx) {
       });
       return gate === "go";
     } catch {
-      // Before claim there is no side effect to reconcile. A new sample is mandatory next wake.
-      if (weekly && !holdingLease) {
+      // A bad reading fences this job. The next tick must still pass preflight.
+      // Never clear a reserve stop, pending analysis or an uncertain finish here.
+      if (weekly) {
+        meterBlocked = true;
         save("meter-unavailable", { day: w.day });
         return false;
       }
@@ -419,7 +435,6 @@ export async function tick(ctx) {
     }
     return "idle";
   }
-  holdingLease = true;
   const { job, lease } = claim;
   if (!Number.isSafeInteger(job?.id) || !lease) throw Error("invalid claim");
   if (night) shift.main = job.id;
@@ -493,6 +508,7 @@ export async function tick(ctx) {
       !stop.signal.aborted &&
       !ctx.cancelled?.() &&
       now() + 15000 < deadline &&
+      !meterBlocked &&
       !shift.hold &&
       !state.reserveStop &&
       !state.incident &&
@@ -671,7 +687,12 @@ export async function tick(ctx) {
           "ตรวจได้ไม่ครบ ต้องทบทวนก่อนทำต่อ",
           "ตรวจการเชื่อมต่อ สิทธิ์ และเวลาที่เหลือ ไม่ได้แก้ไขระบบ",
         );
-      if (state.reserveStop)
+      if (meterBlocked && !intent)
+        result = paused(
+          "ตรวจโควตาไม่สำเร็จ พักรายการนี้ไว้ก่อน",
+          "ตรวจโควตาและสถานะเดิมก่อนทำต่อ ยังไม่ได้เปิด PR",
+        );
+      if (state.reserveStop && !intent)
         result = paused("หยุด AI ตามเกณฑ์โควตา 50%", "ยังไม่ได้แก้ระบบ");
       if (!(await check()) && !weekly) shift.hold = true;
     } finally {

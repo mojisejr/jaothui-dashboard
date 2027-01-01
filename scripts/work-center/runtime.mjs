@@ -229,7 +229,14 @@ export function sampleFrom(result, now) {
 // JSON-RPC on stdio only. Meter reads never start a conversation.
 export async function meter(cfg) {
   const proc = child(cfg, ["app-server", "--listen", "stdio://", ...flags]);
-  const timer = setTimeout(() => terminate(proc), 12000);
+  let timedOut = false;
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      terminate(proc);
+    },
+    cfg.weekly ? 18000 : 12000,
+  );
   const send = (method, id, params) =>
     proc.stdin.write(JSON.stringify({ method, id, params }) + "\n");
   try {
@@ -255,7 +262,7 @@ export async function meter(cfg) {
       if (packet.id === 3 && authenticated)
         return sampleFrom(packet.result, Date.now());
     }
-    throw Error("no meter");
+    throw Error(timedOut ? "meter timeout" : "no meter");
   } finally {
     clearTimeout(timer);
     terminate(proc);

@@ -209,3 +209,41 @@ test("completed proposal never spends an extra analysis call", async () => {
   assert.equal(f.h.ctx.state.calls, 1);
   assert.equal(f.published(), 1);
 });
+
+test("a transport timeout retries metering only, never restarts the model", async () => {
+  const f = fixture();
+  const original = f.h.ctx.meter;
+  let reads = 0,
+    attempts = 0;
+  f.h.ctx.meter = async () => {
+    if (++reads === 3) throw Error("meter timeout");
+    return original();
+  };
+  f.h.ctx.inspect = async (r, j, d, beat) => {
+    attempts++;
+    await beat();
+    return { reason: "r", suggestion: "s", disposition: "decision", edits: [] };
+  };
+  assert.equal(await f.h.run(1, 12), "decision");
+  assert.equal(attempts, 1);
+  assert.equal(f.h.ctx.state.calls, 1);
+  assert.equal(f.published(), 0);
+});
+test("unknown meter inside claim aborts that job, next job requires a fresh valid sample", async () => {
+  const f = fixture();
+  const original = f.h.ctx.meter;
+  let reads = 0;
+  f.h.ctx.meter = async () => {
+    if (++reads === 3) throw Error("unverified account budget");
+    return original();
+  };
+  f.h.ctx.inspect = async (r, j, d, beat) => {
+    await beat();
+    return { reason: "r", suggestion: "s", disposition: "decision", edits: [] };
+  };
+  assert.equal(await f.h.run(1, 12), "paused");
+  assert.equal(f.published(), 0);
+  f.h.add(job);
+  assert.equal(await f.h.run(1, 12, 2), "decision");
+  assert.equal(f.h.ctx.state.calls, 2);
+});
