@@ -102,6 +102,7 @@ test("fixture CLI calls reproduce metering and structured model output with no i
     const data=JSON.parse(init.body);let result={ok:true};
     const token = data.action==="report"?"x":"b";
     if(init.headers.authorization!=="Bearer "+token.repeat(35))throw Error("wrong lane");
+    if(data.action==="waiting")result.waiting=true;
     if(data.action==="claim"){
      polls++;
      if(polls===1){setTimeout(()=>process.kill(process.pid,"SIGUSR2"),50);result=null;}

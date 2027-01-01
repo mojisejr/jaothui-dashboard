@@ -67,9 +67,14 @@ async function run(req: NextApiRequest) {
       inPilot(
         process.env.WORK_CENTER_START,
         Date.now(),
-        cmd.action === "claim" ? night : undefined,
+        cmd.action === "claim" || cmd.action === "waiting" ? night : undefined,
+        business && process.env.WORK_CENTER_EARLY_BUSINESS === "1",
       ),
     );
+    if (cmd.action === "waiting") {
+      requireAccess(business);
+      return { ok: true, waiting: await store.businessWaiting() };
+    }
     if (cmd.action === "report") requireAccess(night);
     if (cmd.action === "claim") requireAccess(cmd.night === night);
     // A lease from the other queue must not authorize a heartbeat or a finish.
@@ -151,7 +156,12 @@ async function run(req: NextApiRequest) {
       personalCode: !!process.env.WORK_CENTER_OWNER_CODE_HASH,
       dispatchEnabled:
         process.env.WORK_CENTER_DISPATCH === "1" &&
-        inPilot(process.env.WORK_CENTER_START, Date.now()),
+        inPilot(
+          process.env.WORK_CENTER_START,
+          Date.now(),
+          undefined,
+          process.env.WORK_CENTER_EARLY_BUSINESS === "1",
+        ),
       intakeEnabled: process.env.WORK_CENTER_INTAKE === "1",
       decisionsEnabled: verified && process.env.WORK_CENTER_DECISIONS === "1",
     };

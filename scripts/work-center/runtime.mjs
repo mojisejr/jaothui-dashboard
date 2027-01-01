@@ -33,6 +33,7 @@ export function publicConfig(env) {
     home: env.WORK_CENTER_CODEX_HOME,
     endpoint: new URL("/api/work-center/worker", origin).href,
     dayEnabled: env.WORK_CENTER_DAY_ENABLED === "1",
+    earlyBusiness: env.WORK_CENTER_EARLY_BUSINESS === "1",
   };
 }
 
@@ -232,24 +233,24 @@ export async function meter(cfg) {
 export async function inspect(cfg, role, job, deadline, beat, lead) {
   if (deadline <= Date.now()) throw Error("late");
   const proc = child(cfg, codexArgs());
-  let busy = false,
+  let busy,
     failed = false;
-  const guard = setInterval(async () => {
+  const guard = setInterval(() => {
     if (Date.now() >= deadline) {
       failed = true;
       terminate(proc);
       return;
     }
     if (busy) return;
-    busy = true;
-    try {
-      await beat();
-    } catch {
-      failed = true;
-      terminate(proc);
-    } finally {
-      busy = false;
-    }
+    busy = Promise.resolve()
+      .then(beat)
+      .catch(() => {
+        failed = true;
+        terminate(proc);
+      })
+      .finally(() => {
+        busy = undefined;
+      });
   }, 15000);
   const cutoff = setTimeout(
     () => {
@@ -282,6 +283,8 @@ export async function inspect(cfg, role, job, deadline, beat, lead) {
       )
         message = JSON.parse(event.item.text);
     }
+    clearInterval(guard);
+    await busy;
     if (
       (await exited) !== 0 ||
       failed ||
@@ -307,5 +310,6 @@ export async function inspect(cfg, role, job, deadline, beat, lead) {
     terminate(proc);
     clearInterval(guard);
     clearTimeout(cutoff);
+    await busy;
   }
 }
