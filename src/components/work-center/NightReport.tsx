@@ -156,3 +156,81 @@ export function NightReport({
     </section>
   );
 }
+
+export function NightDigest({ feed }: { feed: Feed }) {
+  const report = feed.shiftDigest;
+  if (feed.owner || (!report && !feed.activeInspections)) return null;
+  return (
+    <section
+      id="night-report"
+      aria-label="สรุปกะกลางคืน"
+      className="mb-4 rounded-2xl border border-violet-300/25 bg-violet-400/[0.07] p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-lg font-semibold text-violet-100">
+          <MoonStars size={23} weight="duotone" />
+          รายงานกะล่าสุด
+        </h3>
+        {report && (
+          <time className="text-sm text-zinc-300" dateTime={report.created}>
+            {date(report.created)} น.
+          </time>
+        )}
+      </div>
+      {!!feed.activeInspections && (
+        <p className="mt-2 text-orange-200" role="status">
+          กำลังตรวจระบบ {feed.activeInspections} งาน
+        </p>
+      )}
+      {report && (
+        <>
+          <p className="mt-3 font-medium text-white">
+            {report.audits !== undefined ? (
+              <>
+                ตรวจโค้ด {report.audits} รอบ · เปิด PR {report.prs} รายการ ·
+                รอตัดสินใจ {report.decisions} งาน
+              </>
+            ) : report.latency !== undefined ? (
+              <>
+                ทดสอบรับงาน 1 ครั้ง ใช้เวลา {(report.latency / 1000).toFixed(2)}{" "}
+                วินาที{report.calls === 0 && " · ไม่มีการแก้โค้ด"}
+              </>
+            ) : (
+              "บันทึกรายงานแล้ว"
+            )}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-zinc-200">
+            <span>คืนที่ {report.day}/3</span>
+            {!!report.checked && (
+              <span
+                className={
+                  report.passed === report.checked
+                    ? "text-emerald-300"
+                    : "text-amber-200"
+                }
+              >
+                เว็บและ API ผ่าน {report.passed}/{report.checked} จุด
+              </span>
+            )}
+            {report.calls !== undefined && (
+              <span>เรียก AI {report.calls} ครั้ง</span>
+            )}
+            {!!report.errors && (
+              <span className="text-amber-200">
+                ตรวจไม่สำเร็จ {report.errors} ครั้ง
+              </span>
+            )}
+          </div>
+          {report.reserved && (
+            <p className="mt-2 text-amber-200">
+              หยุดเพื่อสำรองโควตารายสัปดาห์ 50%
+            </p>
+          )}
+          {report.blocked && (
+            <p className="mt-2 text-amber-200">มีรายการที่ยังยืนยันผลไม่ได้</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
