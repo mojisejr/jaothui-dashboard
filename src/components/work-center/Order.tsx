@@ -28,6 +28,26 @@ const options: Record<Choice, string> = {
   prioritize: "เลื่อนขึ้นคิวด่วน",
 };
 
+export function reviewNumber(job: Job) {
+  if (job.state !== "paused") return;
+  return /^รอรีวิว PR #([1-9][0-9]{0,8}) · ยังไม่ได้รวมโค้ด$/.exec(
+    job.summary,
+  )?.[1];
+}
+function reviewLink(item: Job) {
+  const number = reviewNumber(item);
+  const repo = {
+    dashboard: "jaothui-dashboard",
+    web: "jaothui-front",
+    mobile: "jaothui-mobile",
+    event: "jaothui-event",
+    other: "",
+  }[item.system];
+  if (!number || !repo) return;
+  const url = "https://github.com/mojisejr/" + repo + "/pull/" + number;
+  return item.checkpoint?.split("\n")[0] === url ? url : undefined;
+}
+
 export function JobSummary({ job }: { job: Job }) {
   const manual = useWork()?.feed?.dispatchEnabled === false;
   return (
@@ -35,7 +55,11 @@ export function JobSummary({ job }: { job: Job }) {
       <div className="flex flex-wrap items-center gap-2 text-sm text-zinc-300">
         <span className="tabular-nums">{code(job.id)}</span>
         {job.urgent && <span className="text-rose-300">ด่วน</span>}
-        <Status state={job.state} manual={manual} />
+        {reviewNumber(job) ? (
+          <span className="text-purple-200">รอรีวิวโค้ด</span>
+        ) : (
+          <Status state={job.state} manual={manual} />
+        )}
       </div>
       <p className="font-medium leading-snug text-white [overflow-wrap:anywhere]">
         {job.title}
@@ -68,8 +92,9 @@ export function Order({ item, close }: { item: Job; close: () => void }) {
     item.decisionExpires &&
     Date.parse(item.decisionExpires) <= Date.parse(work.feed.now);
   const readOnly = work.feed.decisionsEnabled === false;
+  const url = reviewLink(item);
   const allowed: Choice[] =
-    readOnly || item.recovering
+    readOnly || item.recovering === true || !!reviewNumber(item)
       ? []
       : state === "decision" && p && !expired
         ? ["approve", "revise", "reject"]
@@ -106,6 +131,16 @@ export function Order({ item, close }: { item: Job; close: () => void }) {
     <Panel title={code(id)} close={close}>
       <div className="space-y-4 [overflow-wrap:anywhere]">
         <JobSummary job={item} />
+        {url && !changed && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={primary}
+          >
+            เปิด PR #{reviewNumber(item)} บน GitHub
+          </a>
+        )}
         {item.note && (
           <p className="whitespace-pre-wrap text-zinc-200">{item.note}</p>
         )}

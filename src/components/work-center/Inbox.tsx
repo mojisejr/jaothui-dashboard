@@ -21,7 +21,7 @@ import {
   secondary,
 } from "./Common";
 import { useWork } from "./WorkProvider";
-import { JobSummary, Order } from "./Order";
+import { JobSummary, Order, reviewNumber } from "./Order";
 
 function Login({ close }: { close: () => void }) {
   const work = useWork();
@@ -188,9 +188,11 @@ function Inbox({ feed }: { feed: Feed }) {
   const [tab, setTab] = useState<number>();
   const [limit, setLimit] = useState(3);
   const [selected, select] = useState<Job>();
-  const pending = feed.jobs.filter((j) => j.state === "decision");
-  const queue = feed.jobs.filter((j) =>
-    ["active", "paused", "queued"].includes(j.state),
+  const pending = feed.jobs.filter(
+    (j) => j.state === "decision" || reviewNumber(j),
+  );
+  const queue = feed.jobs.filter(
+    (j) => !reviewNumber(j) && ["active", "paused", "queued"].includes(j.state),
   );
   const completed = feed.jobs.filter((j) => j.state === "completed");
   const groups = [

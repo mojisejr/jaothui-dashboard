@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["disposition", "reason", "suggestion", "edits"],
+  "properties": {
+    "disposition": { "type": "string", "enum": ["decision", "patch"] },
+    "reason": { "type": "string" },
+    "suggestion": { "type": "string" },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "before", "after"],
+        "properties": {
+          "path": { "type": "string" },
+          "before": { "type": "string" },
+          "after": { "type": "string" }
+        }
+      }
+    }
+  }
+}
