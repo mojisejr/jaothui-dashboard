@@ -344,3 +344,24 @@ test(
     }
   },
 );
+test("local view toggles can reach review without enabling arbitrary actions", () => {
+  const code =
+    "function Card(){const [open,setDetailsOpen] = useState(false);return <button>Details</button>}";
+  const source = new Map([[path, code]]);
+  const patch = (after) =>
+    changesFor(source, [{ path, text: code }], {
+      ...plan,
+      edits: [{ path, before: "<button>", after }],
+    });
+  assert.equal(
+    patch("<button onClick={() => setDetailsOpen(true)}>").length,
+    1,
+  );
+  for (const bad of [
+    "approve(true)",
+    "setDetailsOpen(save())",
+    "setOtherOpen(true)",
+    "setDetailsOpen(true);send()",
+  ])
+    assert.throws(() => patch("<button onClick={() => " + bad + "}>"));
+});
