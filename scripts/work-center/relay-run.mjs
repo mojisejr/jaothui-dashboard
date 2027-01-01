@@ -12,7 +12,15 @@ import {
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { secret } from "./discord.mjs";
-import { drain, projects, pull, repos, send, snapshot } from "./relay.mjs";
+import {
+  updateLinks,
+  drain,
+  projects,
+  pull,
+  repos,
+  send,
+  snapshot,
+} from "./relay.mjs";
 
 process.umask(0o077);
 const dir = join(homedir(), ".local/share/jaothui-relay");
@@ -73,11 +81,35 @@ const journal = {
 };
 async function flush() {
   const url = secret(cfg.file);
-  return drain(
+  const backlog = read("links.json", []);
+  const count = await drain(
     (cmd) => api("relay", cmd),
-    (item) => send(item, url),
+    async (item) => {
+      if (item.pr && item.history?.length) {
+        for (const { message, kind } of item.history) {
+          if (!backlog.some((x) => x.message === message))
+            backlog.push({
+              message,
+              kind,
+              pr: item.pr,
+              topic: item.topic,
+              system: item.system,
+              urgent: item.urgent,
+              job: item.job,
+            });
+        }
+        write("links.json", backlog);
+      }
+      return send(item, url);
+    },
     journal,
   );
+  if (backlog.length) {
+    const remaining = await updateLinks(backlog, url);
+    write("links.json", remaining);
+    if (remaining.length) throw Error("link updates pending");
+  }
+  return count;
 }
 const run = (program, args) =>
   execFileSync(program, args, {

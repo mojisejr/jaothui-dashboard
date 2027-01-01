@@ -94,12 +94,23 @@ async function run(req: NextApiRequest) {
     if (cmd.action === "report") requireAccess(night);
     if (cmd.action === "claim") requireAccess(cmd.night === night);
     // A lease from the other queue must not authorize a heartbeat or a finish.
-    if (cmd.action === "heartbeat" || cmd.action === "finish") {
+    if (
+      cmd.action === "progress" ||
+      cmd.action === "heartbeat" ||
+      cmd.action === "finish"
+    ) {
       requireAccess(await store.leaseForLane(cmd.id, cmd.lease, night));
     }
     switch (cmd.action) {
       case "claim":
         return store.claim(cmd.night, cmd.worker);
+      case "progress":
+        requireAccess(
+          (cmd.phase === "testing") === (cmd.pr === undefined),
+          400,
+        );
+        await store.progress(cmd.id, cmd.lease, cmd.phase, cmd.pr);
+        return ok;
       case "heartbeat":
         await store.heartbeat(cmd.id, cmd.lease);
         return ok;

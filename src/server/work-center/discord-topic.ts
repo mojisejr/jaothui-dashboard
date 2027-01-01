@@ -1,5 +1,7 @@
 // Only return a fixed category key. The worker never receives the title.
 const categories = [
+  [/อัปเด[ตท].{0,12}แอป|เวอร์ชัน|เวอร์ชั่น/i, "upgrade"],
+  [/ข่าวสาร|บทความ|อ่านข่าว/i, "news"],
   [/ประกาศ|บรอดแคส|บอร์ดแคช|broadcast/i, "broadcast"],
   [/ใบรับรอง|ใบพันธุ์ประวัติ/, "cert"],
   [/ส่งออก|export|excel|docx/i, "export"],

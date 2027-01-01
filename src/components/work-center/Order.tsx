@@ -173,6 +173,12 @@ export function Order({ item, close }: { item: Job; close: () => void }) {
             <h3 className="mb-3 font-medium text-purple-200">
               ข้อเสนอเพื่อพิจารณา
             </h3>
+            {p.scope.includes("ห้ามแก้") && (
+              <p className="mb-3 text-sm text-amber-200">
+                ปุ่มอนุมัติให้ตรวจเพิ่มเท่านั้น หากต้องการให้แก้โค้ด แจ้งเลข{" "}
+                {code(id)} ในแชตพร้อมสิ่งที่ต้องการให้ทำ
+              </p>
+            )}
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
               <dt className="text-zinc-300">เหตุผล</dt>
               <dd>{p.reason}</dd>

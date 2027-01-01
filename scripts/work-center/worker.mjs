@@ -117,6 +117,7 @@ export async function serve(env) {
         env.WORK_CENTER_DISCORD_FILE
           ? mirror(env.WORK_CENTER_DISCORD_FILE)
           : undefined,
+      progress: true,
       meter: () => meter(cfg),
       enqueue:
         env.WORK_CENTER_BASELINE === "1" && env.WORK_CENTER_ORACLE_INBOX_TOKEN

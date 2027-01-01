@@ -315,9 +315,8 @@ export async function businessWaiting() {
   const [row] = await db.$queryRaw<{ waiting: boolean }[]>`SELECT EXISTS (
     SELECT 1 FROM work_center.job WHERE source='team' AND
       ((state='active' AND lease_until<=clock_timestamp()) OR
-       (state='queued' AND (urgent OR prioritized OR approval IS NOT NULL
-         OR created<=now()-interval '30 minutes'
-         OR EXISTS (SELECT 1 FROM work_center.job WHERE source='team' AND state='queued' OFFSET 1))))
+       (state='queued' AND NOT EXISTS (SELECT 1 FROM work_center.job busy
+         WHERE busy.state='active' AND busy.system=job.system)))
   ) AS waiting`;
   return row!.waiting;
 }
@@ -334,12 +333,7 @@ export async function claim(
     WITH picked AS (
       SELECT j.id FROM work_center.job j
       WHERE ((${night} AND j.source IN ('owner','oracle'))
-        OR (NOT ${night} AND j.source='team' AND (
-          j.state='active' OR j.urgent OR j.prioritized
-          OR j.created <= now()-interval '30 minutes'
-          OR (j.approval->>'expires')::timestamptz > clock_timestamp()
-          OR EXISTS (SELECT 1 FROM work_center.job
-            WHERE source='team' AND state='queued' OFFSET 1))))
+        OR (NOT ${night} AND j.source='team'))
         AND ((j.state='active' AND j.lease_until<=clock_timestamp())
           OR (j.state='queued' AND NOT EXISTS (
             SELECT 1 FROM work_center.job busy WHERE busy.state='active' AND busy.system=j.system)))
@@ -386,6 +380,29 @@ export async function heartbeat(id: number, lease: string): Promise<void> {
     await db.$executeRaw`UPDATE work_center.job SET lease_until=clock_timestamp()+interval '120 seconds'
  WHERE id=${id} AND state='active' AND lease_digest=${digest(lease)} AND lease_until>clock_timestamp()`;
   if (count !== 1) conflict();
+}
+// Fixed milestones only. Never expose model output or ticket contents in the channel.
+const milestones = {
+  testing: "กำลังทดสอบโค้ดในสำเนาแยก",
+  preview: "เปิด PR แล้ว กำลังตรวจผลทดสอบก่อนรวมโค้ด",
+  promote: "ผ่าน staging กำลังตรวจ PR เข้า main",
+  deploying: "รวมเข้า main แล้ว กำลังตรวจระบบจริง",
+};
+export async function progress(
+  id: number,
+  lease: string,
+  phase: keyof typeof milestones,
+  pr?: number,
+) {
+  await db.$transaction(async (tx) => {
+    const summary = milestones[phase] + (pr ? " · PR #" + pr : "");
+    const [row] = await tx.$queryRaw<Row[]>`UPDATE work_center.job SET
+      summary=${summary},version=version+1,updated=clock_timestamp()
+      WHERE id=${id} AND state='active' AND NOT recovering AND approval IS NULL
+      AND lease_digest=${digest(lease)} AND lease_until>clock_timestamp() RETURNING *`;
+    if (!row?.worker) conflict();
+    await event(tx, row, row.worker, phase, summary, { pr });
+  });
 }
 export async function finish(data: Finish): Promise<void> {
   const { id, state, summary, checkpoint, proposal, lease } = data;

@@ -110,3 +110,27 @@ export function pull(pr, system) {
     pr: pr.number,
   }));
 }
+
+// Editing an existing receipt is idempotent. Never create a second message to repair a link.
+export async function updateLinks(queue, url, request = fetch) {
+  const pending = [...queue];
+  for (let n = 0; n < 4 && pending.length; n++) {
+    const { message, ...item } = pending[0];
+    if (!/^\d{17,21}$/.test(message)) throw Error("invalid message");
+    try {
+      const patch = jobCard({ ...item, historical: true, review: false });
+      const r = await request(url + "/messages/" + message, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+        headers: { "Content-Type": "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(6000),
+      });
+      if (r.status !== 404 && (!r.ok || (await r.json()).id !== message)) break;
+      pending.shift();
+    } catch {
+      break;
+    }
+  }
+  return pending;
+}

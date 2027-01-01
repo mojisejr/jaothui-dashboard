@@ -70,7 +70,7 @@ const proposal: Proposal = {
       await submit("owner", { ...draft(), urgent: true });
       expect(await businessWaiting()).toBe(false);
       await submit("team", draft());
-      expect(await businessWaiting()).toBe(false);
+      expect(await businessWaiting()).toBe(true);
       await submit("team", draft());
       expect(await businessWaiting()).toBe(true);
     });
@@ -161,18 +161,21 @@ const proposal: Proposal = {
     it("counts only queued team jobs and permits recovery after the batch shrinks", async () => {
       const { id } = await submit("team", draft());
       await submit("owner", draft());
-      expect(await claim(false, "business")).toBeNull();
+      expect(await businessWaiting()).toBe(true);
       const second = await submit("team", draft());
       expect((await claim(false, "business"))?.job.id).toBe(id);
       await decide({ id: second.id, version: 1, choice: "pause", comment: "" });
       await mockDb.$executeRaw`UPDATE work_center.job SET lease_until=now()-interval '1 second' WHERE id=${id}`;
       expect((await claim(false, "business"))?.job.recovering).toBe(true);
     });
-    it("waits 30 minutes for a single ordinary request but accepts priority immediately", async () => {
+    it("starts one ordinary job immediately and takes urgent work first", async () => {
       const { id } = await submit("team", draft());
-      await mockDb.$executeRaw`UPDATE work_center.job SET created=now()-interval '29 minutes' WHERE id=${id}`;
-      expect(await claim(false, "business")).toBeNull();
-      await mockDb.$executeRaw`UPDATE work_center.job SET created=now()-interval '30 minutes' WHERE id=${id}`;
+      const urgent = await submit("team", {
+        ...draft(),
+        system: "event",
+        urgent: true,
+      });
+      expect((await claim(false, "business"))?.job.id).toBe(urgent.id);
       expect((await claim(false, "business"))?.job.id).toBe(id);
       const priority = await submit("team", { ...draft(), system: "mobile" });
       await decide({
@@ -184,7 +187,7 @@ const proposal: Proposal = {
       expect((await claim(false, "business"))?.job.id).toBe(priority.id);
     });
     it.each([false, true])(
-      "requires unexpired approval to bypass batching (expired=%s)",
+      "only passes through a valid approval (expired=%s)",
       async (expired) => {
         const { id } = await submit("team", draft());
         const expiry = new Date(
@@ -193,13 +196,13 @@ const proposal: Proposal = {
         await mockDb.$executeRaw`UPDATE work_center.job SET approval=${JSON.stringify({ expires: expiry, version: 1, scope: "review" })}::jsonb WHERE id=${id}`;
         expect(await claim(true, "night")).toBeNull();
         const job = (await claim(false, "business"))?.job;
-        if (expired) expect(job).toBeUndefined();
+        if (expired) expect(job?.approval).toBeUndefined();
         else expect(job?.approval?.expires).toBe(expiry);
       },
     );
     it("serializes competing work on the same repository and fences stale leases", async () => {
       await submit("team", draft());
-      expect(await claim(false, "day")).toBeNull();
+      expect(await businessWaiting()).toBe(true);
       const { id } = await submit("team", { ...draft(), urgent: true });
       const claims = (
         await Promise.all(["a", "b", "c"].map((w) => claim(false, w)))
