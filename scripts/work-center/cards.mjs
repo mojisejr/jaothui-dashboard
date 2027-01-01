@@ -13,6 +13,8 @@ const systems = {
   other: "อื่น ๆ",
 };
 const topics = {
+  news: "อ่านข่าวฉบับเต็ม",
+  upgrade: "แจ้งอัปเดตแอป",
   performance: "ความเร็วในการโหลด",
   broadcast: "ประกาศในแอป",
   cert: "ใบรับรอง",
@@ -36,7 +38,11 @@ const blue = 0x519cfc,
   gray = 0x9199ab;
 const phases = {
   submitted: ["📥", "รับงานแล้ว", blue, "รอทีมเริ่มงาน"],
-  claimed: ["🔵", "กำลังทำ", blue, "ทีมเริ่มงานแล้ว"],
+  claimed: ["🔵", "กำลังตรวจโค้ด", blue, "เริ่มตรวจแล้ว"],
+  testing: ["🧪", "กำลังทดสอบโค้ด", blue, "รอผลทดสอบ"],
+  preview: ["🔵", "ตรวจ PR ก่อนรวมโค้ด", blue, "รอผลตรวจ"],
+  promote: ["🔵", "ผ่าน staging แล้ว", blue, "ตรวจ PR เข้า main"],
+  deploying: ["🔵", "กำลังตรวจ Production", blue, "รอยืนยันผลจริง"],
   recovery: ["🔵", "กำลังตรวจงานเดิม", blue, "รอผลตรวจ"],
   chat_start: ["🔵", "กำลังทำใน Chat", blue, "รอทีมอัปเดตผล"],
   decision: ["🟠", "รอคุณนนท์ตัดสินใจ", gold, "ดูข้อเสนอ"],
@@ -62,14 +68,24 @@ function card(content, color, title, description, footer) {
     allowed_mentions: { parse: [] },
   };
 }
-export function jobCard({ job, kind, system, pr, urgent, topic }) {
+export function jobCard({
+  job,
+  kind,
+  system,
+  pr,
+  urgent,
+  topic,
+  review: needsReview = true,
+  historical = false,
+}) {
   if (!Number.isSafeInteger(job) || job < 1 || !Object.hasOwn(systems, system))
     throw Error("invalid envelope");
-  const review =
-    kind === "paused" &&
+  const linked =
     Number.isSafeInteger(pr) &&
     pr > 0 &&
+    pr <= 999999999 &&
     Object.hasOwn(repos, system);
+  const review = kind === "paused" && needsReview && linked;
   const phase = review ? "review" : kind;
   const [icon, label, color, next] = Object.hasOwn(phases, phase)
     ? phases[phase]
@@ -77,37 +93,32 @@ export function jobCard({ job, kind, system, pr, urgent, topic }) {
   const priority = urgent && !["completed", "reject", "cancel"].includes(phase);
   const name = Object.hasOwn(topics, topic) ? topics[topic] : topics.other;
   const url = board + "#" + code(job);
-  const action = review
-    ? "[เปิด PR #" +
-      pr +
-      "](https://github.com/mojisejr/jaothui-" +
-      repos[system] +
-      "/pull/" +
-      pr +
-      ")  ·  [ดูงาน](" +
-      url +
-      ")"
-    : [
-          "submitted",
-          "claimed",
-          "recovery",
-          "chat_start",
-          "chat_decision",
-          "approve",
-          "reject",
-          "revise",
-          "resume",
-          "prioritize",
-        ].includes(phase)
-      ? next + "  ·  [ดูงาน](" + url + ")"
-      : "[" + next + "](" + url + ")";
-  return card(
+  const link = linked
+    ? "https://github.com/mojisejr/jaothui-" + repos[system] + "/pull/" + pr
+    : null;
+  const action =
+    (link
+      ? "[เปิด PR #" +
+        pr +
+        "](" +
+        link +
+        ") · [ดูโค้ดที่แก้](" +
+        link +
+        "/files)"
+      : "ยังไม่มี PR") +
+    " · [ดูงาน](" +
+    url +
+    ")" +
+    (historical ? "" : "\n" + (review ? "ตรวจโค้ดก่อนรวม" : next));
+  const result = card(
     icon + " **" + (priority ? "ด่วน · " : "") + label + "**",
     color,
     systems[system] + "  ·  " + name,
     action,
     code(job) + "   •   JAOTHUI",
   );
+  result.embeds[0].url = link ?? url;
+  return result;
 }
 export function shiftCard({ day, main, errors }) {
   const ref = main ? code(main) : null;

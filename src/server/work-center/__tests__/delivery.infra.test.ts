@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { submit, claim, feed, finish } from "../store";
+import { submit, claim, feed, finish, progress } from "../store";
 import { reserve, settle, chat, change } from "../delivery";
 jest.mock("~/server/db", () => ({
   get db() {
@@ -85,7 +85,51 @@ const add = () =>
       "chat_start",
       "submitted",
     ]);
+    for (let i = 0; i < 4; i++) {
+      const entry = (await reserve())!;
+      expect(entry.pr).toEqual(i < 2 ? null : 42);
+      if (i === 2) expect(entry.history).toHaveLength(2);
+      expect(JSON.stringify(entry)).not.toContain("private");
+      await settle({
+        action: "settle",
+        receipt: entry.receipt,
+        result: "sent",
+        message: "12345678901234567" + i,
+      });
+    }
     expect(() => change.parse({ ...cmd, note: "something" })).toThrow();
+  });
+  it("keeps a valid worker lease through tests and production and retains both PR numbers", async () => {
+    const { id } = await add();
+    const { lease } = (await claim(false, "test"))!;
+    await expect(progress(id, "invalid", "testing")).rejects.toThrow(
+      "CONFLICT",
+    );
+    await progress(id, lease, "testing");
+    await progress(id, lease, "preview", 23);
+    await progress(id, lease, "promote", 24);
+    await progress(id, lease, "deploying", 24);
+    await finish({
+      id,
+      lease,
+      summary: "verified",
+      checkpoint: "ok",
+      state: "completed",
+    });
+    await expect(progress(id, lease, "testing")).rejects.toThrow("CONFLICT");
+    let i = 0;
+    for (const pr of [null, null, null, 23, 24, 24, 24]) {
+      const item = (await reserve())!;
+      expect(item.pr).toBe(pr);
+      if (i === 3) expect(item.history.length).toBe(3);
+      await settle({
+        action: "settle",
+        result: "sent",
+        receipt: item.receipt,
+        message: "22345678901234567" + i++,
+      });
+    }
+    expect(await reserve()).toBeNull();
   });
   it("does not steal leases, and fences uncertain sends with an owner notice", async () => {
     const { id } = await add();

@@ -125,6 +125,7 @@ type Envelope = {
   system: string;
   receipt: string;
   pr: number | null;
+  history: { kind: string; message: string }[];
   urgent: boolean;
 };
 export async function reserve() {
@@ -151,13 +152,32 @@ export async function reserve() {
  JOIN work_center.event e ON c.event_id=e.id JOIN work_center.job j ON j.id=e.job_id`;
     if (!row) return null;
     const { text, title, category, ...safe } = row;
-    const pr =
-      row.kind === "paused" &&
-      /^รอรีวิว PR #([1-9]\d{0,8}) · ยังไม่ได้รวมโค้ด$/.exec(text);
+    const past = await tx.$queryRaw<
+      { kind: string; message: string | null; num: string | null }[]
+    >`
+      SELECT e.kind,d.message_id AS message,COALESCE(e.detail->>'pr',
+        substring(e.text from '^รอรีวิว PR #([1-9][0-9]{0,8}) · ยังไม่ได้รวมโค้ด$')) AS num
+      FROM work_center.event e LEFT JOIN work_center.delivery d ON e.id=d.event_id
+      WHERE e.job_id=${row.job} AND e.id<=${row.id} ORDER BY e.id DESC`;
+    const valid = (n: string | null) => n && /^[1-9][0-9]{0,8}$/.test(n);
+    const direct = past[0]?.num;
+    const latest = past.find((p) => valid(p.num))?.num;
+    const pr = latest ? Number(latest) : null;
+    // When the first PR appears, update the earlier Discord messages in place.
+    const history: Envelope["history"] = [];
+    if (valid(direct ?? null)) {
+      for (const prev of past.slice(1)) {
+        if (valid(prev.num)) break;
+        if (prev.message)
+          history.push({ kind: prev.kind, message: prev.message });
+      }
+    }
     return {
       ...safe,
       topic: topic(title, category),
-      pr: pr ? Number(pr[1]) : null,
+      pr,
+      history,
+      review: row.kind === "paused" && text.startsWith("รอรีวิว PR #"),
     };
   });
 }

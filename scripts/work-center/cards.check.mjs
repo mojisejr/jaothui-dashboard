@@ -67,7 +67,7 @@ test("use only curated topics and trusted PR links", () => {
   assert.match(p.embeds[0].title, /ความเร็ว/);
   assert.doesNotMatch(
     JSON.stringify(jobCard({ ...base, topic: "@everyone", pr: 42 })),
-    /everyone|github/,
+    /everyone|private/,
   );
   assert.throws(() => jobCard({ ...base, system: "constructor" }));
   assert.throws(() => jobCard({ ...base, job: -1 }));
@@ -80,4 +80,30 @@ test("night summary is explicit about healthy vs failed checks", () => {
   assert.match(warning.content, /2 ครั้ง/);
   assert.notEqual(normal.embeds[0].color, warning.embeds[0].color);
   assert.doesNotMatch(JSON.stringify(warning), /JT-0/);
+});
+test("all stages link to the exact diff when known, never invent a number", () => {
+  for (const kind of [
+    "submitted",
+    "claimed",
+    "testing",
+    "preview",
+    "promote",
+    "deploying",
+    "completed",
+    "failed",
+    "decision",
+    "paused",
+    "recovery",
+    "chat_start",
+  ]) {
+    const first = jobCard({ ...base, kind }).embeds[0];
+    assert.match(first.description, /ยังไม่มี PR/);
+    assert.doesNotMatch(first.description, /github/);
+    const linked = jobCard({ ...base, kind, pr: 54 }).embeds[0];
+    assert.equal(
+      linked.url,
+      "https://github.com/mojisejr/jaothui-mobile/pull/54",
+    );
+    assert.ok(linked.description.includes(linked.url + "/files"));
+  }
 });

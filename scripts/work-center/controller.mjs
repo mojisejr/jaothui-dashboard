@@ -648,6 +648,8 @@ export async function tick(ctx) {
         reviews[0]?.disposition === "patch"
       ) {
         publishing = true;
+        if (ctx.progress)
+          await reply({ action: "progress", ...base, phase: "testing" });
         const releaseGuard = async () => {
           await guard();
           if (!(await check()) || !valid()) throw Error("review guard");
