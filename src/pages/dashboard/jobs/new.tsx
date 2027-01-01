@@ -169,7 +169,7 @@ export default function NewJob() {
           <p className="mb-6 text-zinc-300">
             {receipt.manual
               ? manualNotice
-              : "ระบบเก็บเรื่องไว้แล้วและกำลังรอผู้รับงาน"}
+              : "ติดตามสถานะได้ที่รายการงาน โดยใช้เลขงานด้านบน"}
           </p>
           <Link className={primary} href="/dashboard/jobs">
             ดูรายการงาน
