@@ -1,4 +1,5 @@
 import React from "react";
+import { WorkHome } from "~/components/work-center/Inbox";
 import { 
   Cow,
   PencilSimpleLine,
@@ -24,6 +25,7 @@ const Dashboard = () => {
       
       <main className="relative z-10 flex min-h-[calc(100vh-120px)] items-center justify-center px-5 py-10">
         <div className="mx-auto w-full max-w-4xl">
+          <WorkHome />
           <h2 className="mb-8 text-center text-3xl font-bold text-white">
             Buffalo Management System
           </h2>

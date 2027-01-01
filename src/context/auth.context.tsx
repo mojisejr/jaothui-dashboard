@@ -6,6 +6,8 @@ import {
   useEffect,
   useState,
 } from "react";
+import { WorkProvider } from "~/components/work-center/WorkProvider";
+import { enabled, ownerLogout } from "~/work-center/client";
 import { api } from "~/utils/api";
 import {
   rememberCompetitionReturn,
@@ -88,6 +90,7 @@ export function AuthProvider({ children }: Props) {
   };
 
   const logout = () => {
+    if (enabled) ownerLogout();
     setAuth(false);
     resetToken();
     clearCompetitionReturn();
@@ -113,7 +116,11 @@ export function AuthProvider({ children }: Props) {
     isError,
   };
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      <WorkProvider token={isAuth ? token : null}>{children}</WorkProvider>
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {
