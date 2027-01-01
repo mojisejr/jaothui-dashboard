@@ -311,6 +311,17 @@ export async function decide(data: Decision): Promise<void> {
     });
   });
 }
+export async function businessWaiting() {
+  const [row] = await db.$queryRaw<{ waiting: boolean }[]>`SELECT EXISTS (
+    SELECT 1 FROM work_center.job WHERE source='team' AND
+      ((state='active' AND lease_until<=clock_timestamp()) OR
+       (state='queued' AND (urgent OR prioritized OR approval IS NOT NULL
+         OR created<=now()-interval '30 minutes'
+         OR EXISTS (SELECT 1 FROM work_center.job WHERE source='team' AND state='queued' OFFSET 1))))
+  ) AS waiting`;
+  return row!.waiting;
+}
+
 export async function claim(
   night: boolean,
   worker: string,

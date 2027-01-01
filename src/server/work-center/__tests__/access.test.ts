@@ -75,3 +75,13 @@ test("pilot bounds", () => {
   expect(ok("2027-01-05T03:00", false)).toBe(false);
   expect(ok("2027-01-06T00:00")).toBe(false);
 });
+test("optional early intake never grants an early night slot or extends the pilot", () => {
+  const day = "2027-01-02";
+  const now = Date.parse("2027-01-01T08:30+07:00");
+  expect(inPilot(day, now, false)).toBe(false);
+  expect(inPilot(day, now, true, true)).toBe(false);
+  expect(inPilot(day, now, false, true)).toBe(true);
+  expect(inPilot(day, now - 86400000, false, true)).toBe(false);
+  expect(inPilot(day, now + 3 * 86400000, false, true)).toBe(false);
+  expect(workerCommand.safeParse({ action: "waiting" }).success).toBe(true);
+});
