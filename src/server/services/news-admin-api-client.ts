@@ -28,6 +28,7 @@ export const newsEventAdminItemSchema = z.object({
   eventEndAt: z.string().nullable(),
   location: z.string().nullable(),
   excerpt: z.string(),
+  body: z.string().nullable().optional(),
   coverImageUrl: z.string().nullable(),
   coverImageAssetRef: z.string().nullable(),
   ctaLabel: z.string().nullable(),
