@@ -129,7 +129,12 @@ export async function serve(env) {
     if (env.WORK_CENTER_REVIEW === "pull-request-only") {
       const { prepare } = await import("./review.mjs");
       ctx.prepare = (job, signal) =>
-        prepare(env.WORK_CENTER_PROJECTS, job, signal);
+        prepare(
+          env.WORK_CENTER_PROJECTS,
+          job,
+          signal,
+          cfg.weekly && env.WORK_CENTER_PROMOTE === "verified-typos-v1",
+        );
     }
     if (ctx.businessPost) {
       ctx.hasBusiness = async () => {
