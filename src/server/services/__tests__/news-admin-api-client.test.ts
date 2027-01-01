@@ -92,6 +92,12 @@ describe("newsAdminApiClient", () => {
     expect((init.headers as Headers).get("Accept")).toBe("application/json");
   });
 
+  it.each(["ย่อหน้าแรก\nย่อหน้าที่สอง", null])("retains article text from the editor API (%#)", async (body) => {
+    const item = { ...mockItem, body };
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [item] }, 200));
+    expect((await newsAdminApiClient.list()).items).toEqual([item]);
+  });
+
   it("sends JSON mutation payloads without exposing the API key in the body", async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({ item: mockItem }, 201),
@@ -106,6 +112,7 @@ describe("newsAdminApiClient", () => {
       priority: 100,
       publishedAt: null,
       excerpt: mockItem.excerpt,
+      body: "ข่าวฉบับเต็ม",
       ctaUrl: "/news",
     });
 
@@ -113,6 +120,7 @@ describe("newsAdminApiClient", () => {
     expect(init.method).toBe("POST");
     expect((init.headers as Headers).get("Authorization")).toMatch(/^Bearer .+/);
     expect(init.body).toContain('"title":"ข่าวทดสอบ"');
+    expect(init.body).toContain('"body":"ข่าวฉบับเต็ม"');
     expect(init.body).not.toContain("JAOTHUI_NEWS_ADMIN_API_KEY");
   });
 

@@ -44,6 +44,7 @@ interface FormState {
   ctaLabel: string;
   ctaUrl: string;
   body: string;
+  originalBody?: string;
 }
 
 const emptyForm = (): FormState => ({
@@ -127,7 +128,8 @@ function toFormState(item: NewsEventItem): FormState {
     coverImageAssetRef: item.coverImageAssetRef ?? "",
     ctaLabel: item.ctaLabel ?? "",
     ctaUrl: item.ctaUrl ?? "",
-    body: "",
+    body: item.body ?? "",
+    originalBody: item.body ?? "",
   };
 }
 
@@ -147,7 +149,7 @@ function toMutationInput(form: FormState): NewsEventFormInput {
     coverImageAssetRef: form.coverImageAssetRef || null,
     ctaLabel: form.ctaLabel.trim() || null,
     ctaUrl: form.ctaUrl.trim() || null,
-    body: form.body.trim() || null,
+    ...(form.body !== form.originalBody ? { body: form.body.trim() } : {}),
   };
 }
 
@@ -675,7 +677,7 @@ export default function NewsEventsAdminPage() {
                   </div>
 
                   <label className="grid gap-1.5">
-                    <span className="text-sm text-white/70">Body</span>
+                    <span className="text-sm text-white/70">เนื้อหาฉบับเต็มสำหรับอ่านในแอป</span>
                     <textarea
                       value={form.body}
                       onChange={(event) => updateForm("body", event.target.value)}
