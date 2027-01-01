@@ -65,6 +65,15 @@ const proposal: Proposal = {
     afterAll(async () => {
       await mockDb?.$disconnect();
     });
+    it("keeps the last read night report visible only to owners after more than 100 events", async () => {
+      await report("private shift summary");
+      await readNotices((await feed(true)).notices.map((n) => n.id));
+      await mockDb.$executeRaw`INSERT INTO work_center.event(actor,kind,text) SELECT 'worker','coverage','fixture' FROM generate_series(1,105)`;
+      expect(
+        (await feed(true)).notices.some((n) => n.kind === "report" && n.read),
+      ).toBe(true);
+      expect((await feed(false)).notices).toEqual([]);
+    });
     it("only wakes for ready business jobs", async () => {
       expect(await businessWaiting()).toBe(false);
       await submit("owner", { ...draft(), urgent: true });

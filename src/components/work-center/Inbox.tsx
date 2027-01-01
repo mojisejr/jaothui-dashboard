@@ -21,6 +21,7 @@ import {
   secondary,
 } from "./Common";
 import { useWork } from "./WorkProvider";
+import { NightReport } from "./NightReport";
 import { JobSummary, Order, reviewNumber } from "./Order";
 
 function Login({ close }: { close: () => void }) {
@@ -212,9 +213,10 @@ function Inbox({ feed }: { feed: Feed }) {
   );
   const active = tab ?? (pending.length ? 0 : queue.length ? 1 : 2);
   const group = groups[active] ?? [];
-  const report = feed.notices.find((n) => n.kind === "report");
+
   return (
     <div>
+      <NightReport feed={feed} select={select} />
       {urgent.map((j) => (
         <button
           key={j.id}
@@ -314,16 +316,6 @@ function Inbox({ feed }: { feed: Feed }) {
           ดูเพิ่มเติม
         </button>
       )}
-      {report && (
-        <details className="border-t border-glass-border py-1">
-          <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-purple-200">
-            <MoonStars size={20} /> รายงานกะล่าสุด · {date(report.created)}
-          </summary>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {report.text}
-          </p>
-        </details>
-      )}
       {selected && <Order item={selected} close={() => select(undefined)} />}
     </div>
   );
@@ -368,6 +360,22 @@ export function WorkHome() {
           )
         )}
       </div>
+      {canLogin && (
+        <button
+          type="button"
+          onClick={() => setLogin(true)}
+          className="mb-4 flex min-h-14 w-full items-center gap-3 rounded-2xl border border-violet-300/25 bg-violet-400/[0.07] px-4 text-left text-violet-100"
+        >
+          <MoonStars size={23} weight="duotone" />
+          <span>
+            ดูรายงานกะกลางคืน{" "}
+            <span className="block text-sm text-zinc-300">
+              ยืนยันตัวตนเจ้าของเพื่อดูผลงานและ PR
+            </span>
+          </span>
+          <CaretRight className="ml-auto" />
+        </button>
+      )}
       {work.stale && (
         <p role="alert" className="mb-3 text-amber-200">
           โหลดข้อมูลล่าสุดไม่ได้{" "}

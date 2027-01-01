@@ -235,7 +235,7 @@ it("alerts on unclaimed urgent jobs after 60s and retains the morning report", a
   });
   inbox();
   await screen.findByText(/งานด่วนยังไม่มีผู้รับ/);
-  fireEvent.click(screen.getByText(/รายงานกะล่าสุด/));
+  expect(screen.getByText(/รายงานกะล่าสุด/)).toBeVisible();
   expect(screen.getByText("ดำเนินการสำเร็จ 3 งาน")).toBeVisible();
 });
 it("blocks an accidental owner-to-team downgrade after session expiry", async () => {
@@ -340,20 +340,18 @@ it("explains manual review before saving and keeps the receipt accurate if refre
 });
 it("offers the matching PR to the owner without approval, retry, or deployment controls", async () => {
   const url = "https://github.com/mojisejr/jaothui-dashboard/pull/234";
-  jest
-    .mocked(getFeed)
-    .mockResolvedValue({
-      ...feed,
-      jobs: [
-        {
-          ...job,
-          state: "paused",
-          proposal: undefined,
-          checkpoint: url + "\n" + "a".repeat(40),
-          summary: "รอรีวิว PR #234 · ยังไม่ได้รวมโค้ด",
-        },
-      ],
-    });
+  jest.mocked(getFeed).mockResolvedValue({
+    ...feed,
+    jobs: [
+      {
+        ...job,
+        state: "paused",
+        proposal: undefined,
+        checkpoint: url + "\n" + "a".repeat(40),
+        summary: "รอรีวิว PR #234 · ยังไม่ได้รวมโค้ด",
+      },
+    ],
+  });
   inbox();
   fireEvent.click(await screen.findByText(job.title));
   expect(
@@ -389,4 +387,89 @@ it("anchors Discord links after the authorized feed loads without opening a deci
       Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   }
+});
+
+it("shows night work above the queue with trusted PR links only, without expanding the log", async () => {
+  const link = "https://github.com/mojisejr/jaothui-mobile/pull/87";
+  jest
+    .mocked(getFeed)
+    .mockResolvedValue({
+      ...feed,
+      jobs: [
+        {
+          ...job,
+          system: "mobile",
+          source: "oracle",
+          state: "paused",
+          summary: "รอรีวิว PR #87 · ยังไม่ได้รวมโค้ด",
+          checkpoint: link + "\nchecks",
+        },
+      ],
+      notices: [
+        {
+          id: 200,
+          kind: "report",
+          read: false,
+          created: job.updated,
+          text: "กะ 2/3 · 2027-01-03\nตรวจโค้ด 1 รอบ · เปิด PR 1 รายการ · รอตัดสินใจ 0 งาน\nJT-42 · mobile · ค้นหาควาย · รอรีวิว PR #87\nเรียก AI 1 ครั้ง • รวม 7 ครั้ง",
+        },
+      ],
+    });
+  inbox();
+  const panel = await screen.findByRole("region", { name: "รายงานกะกลางคืน" });
+  expect(panel).toHaveTextContent("ตรวจโค้ด 1 รอบ");
+  expect(screen.getByRole("link", { name: /ดูโค้ด PR #87/ })).toHaveAttribute(
+    "href",
+    link + "/files",
+  );
+  expect(
+    panel.compareDocumentPosition(
+      screen.getByRole("button", { name: /ส่งมอบแล้ว/ }),
+    ) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+});
+it("explains the previous pilot result without displaying yesterday's business backlog", async () => {
+  jest
+    .mocked(getFeed)
+    .mockResolvedValue({
+      ...feed,
+      notices: [
+        {
+          id: 901,
+          kind: "report",
+          created: job.updated,
+          read: true,
+          text: "กะ 1/3 · 2027-01-02 · ตรวจงานและเปิด PR ให้รีวิว\nกลางวันก่อนหน้า JT-7 รายการเก่า\nJT-8 • รอบขอรับงานใช้เวลา 1707 มิลลิวินาที วัดที่ตัวรับงาน 1 ครั้ง\nเรียก AI 0 ครั้ง • รวม 6 ครั้ง",
+        },
+      ],
+    });
+  inbox();
+  await screen.findByRole("region", { name: "รายงานกะกลางคืน" });
+  expect(
+    screen.getByText(/รอบขอรับงานใช้เวลา/, { selector: "li" }),
+  ).toBeVisible();
+  expect(
+    screen.getByText(/เรียก AI 0 ครั้ง/, { selector: "span" }),
+  ).toBeVisible();
+});
+it("never exposes night reports to a team session", async () => {
+  jest
+    .mocked(getFeed)
+    .mockResolvedValue({
+      ...feed,
+      owner: false,
+      notices: [
+        {
+          id: 900,
+          kind: "report",
+          read: false,
+          created: job.updated,
+          text: "private-night",
+        },
+      ],
+    });
+  inbox();
+  await screen.findByText("แจ้งงาน");
+  expect(screen.queryByText(/private-night/)).toBeNull();
+  expect(screen.getByText(/ดูรายงานกะกลางคืน/)).toBeVisible();
 });

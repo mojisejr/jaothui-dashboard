@@ -158,6 +158,7 @@ export async function feed(owner: boolean): Promise<Feed> {
         >`
       SELECT id,job_id,kind,text,created,read_at IS NOT NULL AS "read" FROM work_center.event
       WHERE read_at IS NULL OR id IN (SELECT id FROM work_center.event ORDER BY id DESC LIMIT 100)
+        OR id = (SELECT id FROM work_center.event WHERE kind='report' ORDER BY id DESC LIMIT 1)
       ORDER BY id DESC`;
         for (const { job_id, created, ...rest } of events)
           notices.push({

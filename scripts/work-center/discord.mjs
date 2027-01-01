@@ -39,7 +39,18 @@ export function secret(path) {
 }
 
 export function mirror(file, request = fetch) {
-  return async ({ day, main, errors }) => {
+  return async ({
+    day,
+    main,
+    errors,
+    audits,
+    prs,
+    probes,
+    issues,
+    decisions,
+    reserved,
+    blocked,
+  }) => {
     if (
       ![1, 2, 3].includes(day) ||
       !Number.isSafeInteger(errors) ||
@@ -51,7 +62,20 @@ export function mirror(file, request = fetch) {
       const response = await request(secret(file) + "?wait=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(shiftCard({ day, main, errors })),
+        body: JSON.stringify(
+          shiftCard({
+            day,
+            main,
+            errors,
+            audits,
+            prs,
+            probes,
+            issues,
+            decisions,
+            reserved,
+            blocked,
+          }),
+        ),
         redirect: "error",
         signal: AbortSignal.timeout(5000),
       });
