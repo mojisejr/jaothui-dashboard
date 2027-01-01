@@ -1,3 +1,4 @@
+import { promote, releaseCandidate } from "./promote.mjs";
 import { repairEventLinks } from "./review-deps.mjs";
 // Ticket text and model output are data, never shell commands or repository selectors.
 import { createRequire } from "node:module";
@@ -202,7 +203,37 @@ function surface(ts, path, text) {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   if (source.parseDiagnostics.length) throw Error("syntax");
   const protectedNodes = [];
+  // UI-only toggles may be proposed in a reviewed PR. Never permit arbitrary callback code.
+  const toggles = new Set();
+  function collect(n) {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isArrayBindingPattern(n.name) &&
+      n.initializer &&
+      ts.isCallExpression(n.initializer) &&
+      n.initializer.expression.getText(source) === "useState" &&
+      n.initializer.arguments.length === 1 &&
+      /^(true|false)$/.test(n.initializer.arguments[0].getText(source))
+    ) {
+      const setter = n.name.elements[1]?.getText(source);
+      if (setter && /^set[A-Z]\w*(Open|Visible|Expanded)$/.test(setter))
+        toggles.add(setter);
+    }
+    ts.forEachChild(n, collect);
+  }
+  collect(source);
   function visit(n) {
+    if (
+      ts.isJsxAttribute(n) &&
+      /^(onClick|onPress|onRequestClose)$/.test(n.name.getText(source)) &&
+      n.initializer
+    ) {
+      const match =
+        /^\{\s*\(\s*\)\s*=>\s*(set[A-Z]\w*)\((?:true|false)\)\s*\}$/.exec(
+          n.initializer.getText(source),
+        );
+      if (match && toggles.has(match[1])) return;
+    }
     if (
       ts.isImportDeclaration(n) ||
       ts.isExportDeclaration(n) ||
@@ -298,14 +329,14 @@ const safeEnv = {
 };
 function github(target, signal) {
   const gh = "/opt/homebrew/bin/gh";
-  return async (route, body) => {
+  return async (route, body, method = "POST") => {
     const args = [
       "api",
       "--hostname",
       "github.com",
       "repos/" + owner + "/" + target.repo + "/" + route,
     ];
-    if (body) args.push("--method", "POST", "--input", "-");
+    if (body) args.push("--method", method, "--input", "-");
     const raw = await run(gh, args, {
       cwd: "/",
       env: {
@@ -344,6 +375,7 @@ export async function submitReview({
   api,
   guard,
   save,
+  promotion,
 }) {
   const expected = destination(job);
   if (
@@ -427,6 +459,20 @@ export async function submitReview({
   )
     throw Error("PR unknown");
   save("pr-created", { id: job.id, head, url: link.html_url });
+  if (promotion)
+    return promote({
+      job,
+      t,
+      base,
+      head,
+      tree: tree.sha,
+      pr: link.number,
+      api,
+      guard,
+      save,
+      progress: promotion.progress,
+      watch: promotion.watch,
+    });
   return {
     state: "paused",
     summary: "รอรีวิว PR #" + link.number + " · ยังไม่ได้รวมโค้ด",
@@ -434,7 +480,7 @@ export async function submitReview({
   };
 }
 
-export async function prepare(root, job, signal) {
+export async function prepare(root, job, signal, allowPromotion = false) {
   const target = destination(job);
   if (!target) return null;
   const site = join(root, target.site);
@@ -517,7 +563,7 @@ export async function prepare(root, job, signal) {
       },
       base,
       clean,
-      async publish(plan, guard, save) {
+      async publish(plan, guard, save, reporting) {
         const ts = createRequire(join(root, "jaothui-dashboard/package.json"))(
           "typescript",
         );
@@ -552,7 +598,14 @@ export async function prepare(root, job, signal) {
           )
             throw Error("changed during tests");
         }
+        const promotion =
+          allowPromotion &&
+          reporting &&
+          releaseCandidate(job, files, changes, ts)
+            ? reporting
+            : undefined;
         return submitReview({
+          promotion,
           job,
           target,
           base,

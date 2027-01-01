@@ -654,10 +654,21 @@ export async function tick(ctx) {
           await guard();
           if (!(await check()) || !valid()) throw Error("review guard");
         };
-        result = await draft.publish(reviews[0], releaseGuard, (op, data) => {
-          if (op === "pr-intent") intent = true;
-          save(op, data);
-        });
+        result = await draft.publish(
+          reviews[0],
+          releaseGuard,
+          (op, data) => {
+            if (op === "pr-intent") intent = true;
+            save(op, data);
+          },
+          ctx.progress
+            ? {
+                watch: guard,
+                progress: (phase, pr) =>
+                  reply({ action: "progress", ...base, phase, pr }),
+              }
+            : undefined,
+        );
       } else
         result =
           reviewed ??
