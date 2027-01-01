@@ -48,7 +48,7 @@ const digest = (value: string) =>
 
 // The event doubles as a durable inbox. NOTIFY is a wake-up hint with no
 // user data. It is only delivered if the transaction commits.
-async function event(
+export async function event(
   tx: Tx,
   row: Pick<Job, "id" | "version">,
   actor: string,
