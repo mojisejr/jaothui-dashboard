@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { z } from "zod";
 import { isAuth } from "~/server/services/auth.service";
+import * as delivery from "~/server/work-center/delivery";
 import * as store from "~/server/work-center/store";
 import {
   AccessError,
@@ -56,6 +57,21 @@ async function run(req: NextApiRequest) {
   const action = req.query.action;
   const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
   requireAccess(token, 401);
+  if (action === "relay" || action === "chat" || action === "ticket") {
+    const sender = matches(token, process.env.WORK_CENTER_RELAY_TOKEN);
+    const reporter = matches(token, process.env.WORK_CENTER_CHAT_TOKEN);
+    requireAccess(
+      sender !== reporter && (action === "relay" ? sender : reporter),
+    );
+    const payload = await json(req);
+    if (action === "ticket")
+      return delivery.ticket(delivery.lookup.parse(payload).id);
+    if (action === "chat") return delivery.chat(delivery.change.parse(payload));
+    const cmd = delivery.command.parse(payload);
+    if (cmd.action === "take") return { item: await delivery.reserve() };
+    await delivery.settle(cmd);
+    return ok;
+  }
   if (action === "worker") {
     const night = matches(token, process.env.WORK_CENTER_WORKER_TOKEN);
     const business = matches(token, process.env.WORK_CENTER_BUSINESS_TOKEN);

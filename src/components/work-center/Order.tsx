@@ -57,6 +57,12 @@ export function JobSummary({ job }: { job: Job }) {
         {job.urgent && <span className="text-rose-300">ด่วน</span>}
         {reviewNumber(job) ? (
           <span className="text-purple-200">รอรีวิวโค้ด</span>
+        ) : job.state === "paused" &&
+          job.summary === "กำลังดำเนินการผ่าน Chat" ? (
+          <Status state="active" manual={manual} />
+        ) : job.state === "paused" &&
+          job.summary === "รอเจ้าของตัดสินใจใน Chat" ? (
+          <Status state="decision" manual={manual} />
         ) : (
           <Status state={job.state} manual={manual} />
         )}
@@ -94,7 +100,10 @@ export function Order({ item, close }: { item: Job; close: () => void }) {
   const readOnly = work.feed.decisionsEnabled === false;
   const url = reviewLink(item);
   const allowed: Choice[] =
-    readOnly || item.recovering === true || !!reviewNumber(item)
+    readOnly ||
+    item.recovering === true ||
+    !!reviewNumber(item) ||
+    (state === "paused" && item.summary === "กำลังดำเนินการผ่าน Chat")
       ? []
       : state === "decision" && p && !expired
         ? ["approve", "revise", "reject"]

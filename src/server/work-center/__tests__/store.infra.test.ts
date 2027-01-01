@@ -60,7 +60,7 @@ const proposal: Proposal = {
       mockDb = new PrismaClient({ datasources: { db: { url } } });
     });
     beforeEach(async () => {
-      await mockDb.$executeRaw`TRUNCATE work_center.evidence,work_center.event,work_center.job RESTART IDENTITY`;
+      await mockDb.$executeRaw`TRUNCATE work_center.evidence,work_center.event,work_center.job RESTART IDENTITY CASCADE`;
     });
     afterAll(async () => {
       await mockDb?.$disconnect();

@@ -8,7 +8,7 @@ import {
 import { isAbsolute } from "node:path";
 
 // Only a worker-local secret file. Never export this capability to a model or a browser.
-function secret(path) {
+export function secret(path) {
   if (!isAbsolute(path)) throw Error("missing secret");
   const fd = openSync(
     path,
