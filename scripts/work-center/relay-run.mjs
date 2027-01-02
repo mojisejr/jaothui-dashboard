@@ -86,11 +86,13 @@ async function flush() {
     (cmd) => api("relay", cmd),
     async (item) => {
       if (item.pr && item.history?.length) {
-        for (const { message, kind } of item.history) {
+        for (const { message, kind, actor, reason } of item.history) {
           if (!backlog.some((x) => x.message === message))
             backlog.push({
               message,
               kind,
+              actor,
+              reason,
               pr: item.pr,
               topic: item.topic,
               system: item.system,

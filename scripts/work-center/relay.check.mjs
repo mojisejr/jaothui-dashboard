@@ -232,3 +232,72 @@ test("edit previous cards by receipt only, retry failures without repost", async
     [],
   );
 });
+
+test("one root per ticket, routine edits stay silent, escalation has one short link", async () => {
+  const target = "123456789012345678",
+    other = "323456789012345678",
+    calls = [];
+  async function fake(url, opts) {
+    calls.push([url, opts.method, JSON.parse(opts.body)]);
+    return Response.json({ id: opts.method === "PATCH" ? target : other });
+  }
+  assert.deepEqual(await send({ ...item, mode: "grouped" }, url, fake), {
+    result: "grouped",
+  });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await send({ ...item, mode: "edit", target }, url, fake), {
+    result: "edited",
+    target,
+  });
+  assert.equal(calls[0][0], url + "/messages/" + target);
+  assert.deepEqual(await send({ ...item, mode: "alert", target }, url, fake), {
+    result: "sent",
+    message: other,
+    target,
+  });
+  assert.deepEqual(
+    calls.map((x) => x[1]),
+    ["PATCH", "PATCH", "POST"],
+  );
+  assert.deepEqual(calls[2][2].allowed_mentions.parse, []);
+  assert.match(calls[2][2].content, /JT-00055.*pull\/41/s);
+  assert.doesNotMatch(JSON.stringify(calls), /private|everyone/);
+  for (const target of ["oops", "https://example.org", ""])
+    assert.equal(
+      (await send({ ...item, mode: "edit", target }, url, fake)).result,
+      "rejected",
+    );
+  assert.equal(calls.length, 3);
+});
+test("uncertain edit cannot turn into a duplicate post", async () => {
+  const calls = [];
+  for (const r of [
+    Response.json({ id: "333333333333333333" }),
+    new Response(null, { status: 404 }),
+  ]) {
+    const result = await send(
+      { ...item, mode: "edit", target: "123456789012345678" },
+      url,
+      async (u, o) => {
+        calls.push(o.method);
+        return r;
+      },
+    );
+    assert.ok(["unknown", "rejected"].includes(result.result));
+  }
+  assert.deepEqual(calls, ["PATCH", "PATCH"]);
+});
+test("compact posts do not repeat after uncertain outcomes, including alerts", async () => {
+  const target = "123456789012345678";
+  for (const mode of ["post", "alert", "edit"]) {
+    const result = await send(
+      { ...item, target, mode },
+      url,
+      async (u, opts) =>
+        opts.method === "PATCH" && mode === "alert"
+          ? Response.json({ id: target })
+          : new Response(null, { status: 502 }),
+    );
+    assert.equal(result.result, mode === "edit" ? "retry" : "unknown");
+  }
+});

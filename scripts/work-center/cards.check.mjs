@@ -123,3 +123,115 @@ test("rollback notifications link to PR without printing untrusted text", () => 
     assert.doesNotMatch(JSON.stringify(c), /private/);
   }
 });
+
+test("identify who, where, reason and next owner without guessing production", () => {
+  const baseJob = { ...base, actor: "business", kind: "completed", pr: 41 };
+  const live = jobCard({ ...baseJob, system: "web", reason: "blue" });
+  assert.match(live.content, /Business Team.*ระบบจริง/);
+  assert.match(live.embeds[0].title, /JT-00055.*Web.*ความเร็ว/);
+  assert.match(live.embeds[0].description, /Blue.*ตรวจ/);
+  assert.match(live.embeds[0].description, /ไม่ต้อง/);
+  for (const actor of ["chat", "night", "@everyone"]) {
+    const out = JSON.stringify(
+      jobCard({ ...baseJob, actor, reason: "constructor" }),
+    );
+    assert.doesNotMatch(out, /ขึ้นระบบจริง|เผยแพร่แล้ว|@everyone|constructor/);
+  }
+  const paused = jobCard({
+    ...baseJob,
+    kind: "paused",
+    reason: "tests",
+    review: false,
+  });
+  assert.match(paused.embeds[0].description, /ทดสอบไม่ผ่าน/);
+  assert.doesNotMatch(paused.content, /รีวิว/);
+  const past = jobCard({
+    ...baseJob,
+    kind: "claimed",
+    actor: "night",
+    historical: true,
+  });
+  assert.match(past.content, /Night Team/);
+  assert.match(past.embeds[0].description, /ประวัติ/);
+  assert.doesNotMatch(past.embeds[0].description, /คุณนนท์|รอทีม/);
+});
+test("night shows specific checks, outstanding work, deployment holds and only safe links", () => {
+  const output = JSON.stringify(
+    shiftCard({
+      day: 5,
+      audits: 3,
+      probes: 5,
+      issues: 1,
+      errors: 0,
+      decisions: 1,
+      prs: [],
+      checks: [
+        "ข่าวในแอป · ตรวจไม่ผ่าน HTTP 500",
+        "private · ตรวจไม่ผ่าน @everyone",
+      ],
+      holds: [{ system: "event", job: 95, pr: 18 }],
+      results: [
+        {
+          actor: "night",
+          system: "mobile",
+          job: 7,
+          kind: "decision",
+          topic: "news",
+          note: "private",
+        },
+        {
+          actor: "business",
+          system: "web",
+          job: 8,
+          kind: "completed",
+          reason: "green",
+          pr: 48,
+        },
+      ],
+    }),
+  );
+  for (const pattern of [
+    /Night Team/,
+    /Business Team/,
+    /ข่าวในแอป/,
+    /JT-00007/,
+    /รอตัดสินใจ/,
+    /พักการปล่อย/,
+    /pull\/18/,
+    /pull\/48/,
+    /JT-00008/,
+  ])
+    assert.match(output, pattern);
+  assert.doesNotMatch(output, /private|@everyone/);
+});
+test("only a verified result gets a production label", async () => {
+  const { reportReason } = await import("./report-labels.mjs");
+  for (const tier of ["green", "blue"]) {
+    const text = "ขึ้น Production และตรวจหน้าเว็บผ่านแล้ว · PR #42 · " + tier;
+    assert.equal(reportReason("completed", text), tier);
+    assert.equal(reportReason("paused", text), undefined);
+    assert.equal(reportReason("completed", text + " @everyone"), undefined);
+  }
+  assert.equal(
+    reportReason("paused", "รอตรวจสอบ · ตรวจผลการรวมเข้า main · PR #42"),
+    "mainMerge",
+  );
+  assert.equal(reportReason("paused", "ทดสอบไม่ผ่าน ยังไม่เปิด PR"), "tests");
+  assert.equal(
+    reportReason(
+      "completed",
+      "ตรวจรูปและข้อมูลควายแล้ว · ไม่พบปัญหาที่มีหลักฐานในส่วนที่ตรวจ",
+    ),
+    "clear",
+  );
+});
+test("show the actual event time on an edited card", () => {
+  const occurredAt = "2027-01-02T10:55:00.000Z";
+  const embed = jobCard({ ...base, occurredAt }).embeds[0];
+  assert.equal(embed.timestamp, occurredAt);
+  assert.match(embed.title, /JT-00055/);
+  assert.equal(
+    jobCard({ ...base, occurredAt: "private" }).embeds[0].timestamp,
+    undefined,
+  );
+});
