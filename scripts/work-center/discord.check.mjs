@@ -33,6 +33,14 @@ test("private webhook, scrubbed summary, no redirects, no notifications on untru
   assert.match(body.embeds[0].description, /JT-00003/);
   assert.doesNotMatch(opts.body, /sensitive|@everyone/);
   assert.doesNotMatch(body.content, /sensitive|@|https/);
+  assert.equal(
+    await mirror(path, async () => Response.json({ id: "44" }))({
+      ...input,
+      day: 365,
+    }),
+    "confirmed",
+  );
+  assert.equal(await mirror(path, send)({ ...input, day: 0 }), "invalid");
   chmodSync(path, 0o644);
   assert.equal(await mirror(path, send)(input), "unknown");
   chmodSync(path, 0o600);

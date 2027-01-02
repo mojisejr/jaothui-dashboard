@@ -4,7 +4,7 @@ import { baseline } from "./baseline.mjs";
 export const RESERVE_PERCENT = 50;
 const MINUTE = 60000;
 const DAY = 1440 * MINUTE;
-export function windowAt(start, now) {
+export function windowAt(start, now, continuous = false) {
   const utc = Date.parse(start + "T00:00:00+07:00");
   if (
     !/^\d{4}-\d\d-\d\d$/.test(start) ||
@@ -20,7 +20,7 @@ export function windowAt(start, now) {
   const mode =
     elapsed < 0
       ? "early"
-      : elapsed >= 2 * DAY + 180 * MINUTE
+      : !continuous && elapsed >= 2 * DAY + 180 * MINUTE
         ? "closed"
         : minute < 150
           ? "night"
@@ -170,8 +170,9 @@ function proposeIfReady(reviews, roles, sha, job, ctx) {
 export async function tick(ctx) {
   const { start, state, now, save, post } = ctx;
   const weekly = ctx.weekly === true;
+  const continuous = weekly && ctx.continuous === true;
   const currentWindow = () => {
-    const slot = windowAt(start, now());
+    const slot = windowAt(start, now(), continuous);
     // The business-only opening day does not consume the first overnight shift.
     if (
       slot.day === 0 &&
@@ -189,7 +190,13 @@ export async function tick(ctx) {
   state.lastTick = now();
   state.ledger ??= {};
   state.shifts ??= {};
-  for (let prev = 1; prev < w.day; prev++)
+  // Keep the working set bounded. The append-only journal retains earlier reports.
+  const first = continuous ? Math.max(1, w.day - 14) : 1;
+  if (continuous)
+    for (const key of Object.keys(state.shifts)) {
+      if (Number(key) < first - 1) delete state.shifts[key];
+    }
+  for (let prev = first; prev < w.day; prev++)
     if (!state.shifts[prev]?.sent) {
       state.shifts[prev] ??= {};
       if (!state.shifts[prev].missed) {
@@ -219,7 +226,7 @@ export async function tick(ctx) {
       const summary = [
         "กะ " +
           w.day +
-          "/3 · " +
+          (continuous ? " · " : "/3 · ") +
           new Date(Date.parse(start + "T00:00:00Z") + (w.day - 1) * DAY)
             .toISOString()
             .slice(0, 10),
@@ -245,7 +252,7 @@ export async function tick(ctx) {
           .filter(([, s]) => s.missed)
           .map(([n]) => "คืน " + n + " ขาดรายงาน"),
 
-        ...(w.day === 3
+        ...(!continuous && w.day === 3
           ? [
               "สรุปทดลอง • งานหลัก " +
                 Object.values(state.shifts).reduce(
@@ -278,7 +285,7 @@ export async function tick(ctx) {
             state.ledger.total +
             " จุด"
           : "ไม่ทราบยอดโควตารอบนี้",
-        w.day === 3
+        !continuous && w.day === 3
           ? "ปิดการทดลอง 03.00 น. ไม่มีรอบที่สี่"
           : "งานที่ต้องตรวจต่อให้เปิดจากรายการเดิม",
         ...shift.logs,
@@ -328,7 +335,7 @@ export async function tick(ctx) {
   const atCallLimit = () =>
     !weekly && ((shift.calls ?? 0) >= 2 || (state.calls ?? 0) >= 6);
   if (
-    state.reserveStop ||
+    (state.reserveStop && !(continuous && now() > state.reserveUntil + 2000)) ||
     shift.hold ||
     state.incident ||
     state.pendingAnalysis ||
@@ -344,7 +351,11 @@ export async function tick(ctx) {
   if (!canNight && ctx.hasBusiness && !(await ctx.hasBusiness())) return "idle";
   let meterBlocked = false;
   async function check(inFlight = false) {
-    if (state.reserveStop) return false;
+    if (
+      state.reserveStop &&
+      !(continuous && !inFlight && now() > state.reserveUntil + 2000)
+    )
+      return false;
     try {
       if (now() >= w.deadline || ctx.cancelled?.()) return false;
       let sample;
@@ -363,7 +374,32 @@ export async function tick(ctx) {
         sample = await ctx.meter();
       }
       const remaining = weekly ? 100 - sample?.used : sample?.minFree;
+      const reset =
+        state.reserveUntil ??
+        state.ledger.resetAnchor ??
+        state.ledger.last?.reset;
+      const rollover =
+        continuous &&
+        !inFlight &&
+        Number.isFinite(reset) &&
+        now() > reset + 2000;
+      // Replacing the ledger requires a fresh meter sample from a later window.
+      // A clock tick alone must never reopen the queues.
+      if (
+        continuous &&
+        (!Number.isFinite(sample?.time) ||
+          sample.time > now() ||
+          now() - sample.time > MINUTE ||
+          !Number.isFinite(sample.reset) ||
+          sample.reset <= now() ||
+          !Number.isFinite(remaining) ||
+          remaining < 0 ||
+          remaining > 100 ||
+          (rollover && sample.time <= reset))
+      )
+        throw Error("unverified weekly quota");
       if (Number.isFinite(remaining) && remaining <= RESERVE_PERCENT) {
+        if (continuous) state.reserveUntil = Math.max(sample.reset, reset ?? 0);
         state.reserveStop = true;
         save("reserve-stop", { day: w.day, remaining });
         record("หยุด AI ทั้งสองคิวเพื่อเก็บโควตาอย่างน้อย 50% ให้เจ้าของ");
@@ -377,14 +413,21 @@ export async function tick(ctx) {
         }
         return false;
       }
+      const ledger = rollover ? {} : state.ledger;
       const gate = charge(
-        state.ledger,
+        ledger,
         w.day,
         sample,
         now(),
         !!state.pendingAnalysis,
         weekly,
       );
+      if (rollover) {
+        state.ledger = ledger;
+        state.reserveStop = false;
+        delete state.reserveUntil;
+        save("weekly-reset", { day: w.day, reset: sample.reset });
+      }
       if (!inFlight) state.pendingAnalysis = null;
       if (gate !== "go") {
         shift.hold = true;
@@ -449,7 +492,7 @@ export async function tick(ctx) {
     !claim &&
     canNight &&
     !ctx.cancelled?.() &&
-    windowAt(start, now()).mode === "night"
+    windowAt(start, now(), continuous).mode === "night"
   ) {
     night = true;
     claim = await poll(post);
@@ -494,6 +537,7 @@ export async function tick(ctx) {
     if (
       ctx.enqueue &&
       ctx.diagnose &&
+      w.day <= 3 &&
       night &&
       !shift.fallback &&
       w.minute >= 75 &&
@@ -836,6 +880,11 @@ export async function tick(ctx) {
   save("finish-intent", { day: w.day, id: job.id, state: result.state });
   try {
     await reply({ action: "finish", ...base, ...result });
+    // Only a confirmed finish can retire this job's in-flight marker on a quota hold.
+    if (continuous && state.pendingAnalysis?.id === job.id) {
+      state.pendingAnalysis = null;
+      save("analysis-settled", { day: w.day, id: job.id });
+    }
   } catch {
     state.incident = true;
     record("JT-" + job.id + " ยืนยันผลไม่ได้ ห้ามส่งซ้ำ");

@@ -88,6 +88,11 @@ const proposal: Proposal = {
       });
       expect(JSON.stringify(publicFeed)).not.toContain("private-owner");
       expect(publicFeed.notices).toEqual([]);
+      await report("กะ 365 · 2028-01-01\nเรียก AI 2 ครั้ง • รวม 365 ครั้ง");
+      expect((await feed(false)).shiftDigest).toMatchObject({
+        day: 365,
+        calls: 2,
+      });
     });
     it("keeps the last read night report visible only to owners after more than 100 events", async () => {
       await report("private shift summary");

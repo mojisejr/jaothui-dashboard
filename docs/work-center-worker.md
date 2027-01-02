@@ -115,3 +115,12 @@ Enable WORK_CENTER_NIGHT=quality-v1 only on the trusted pilot host, alongside WO
 - From 00:03, 00:38, 01:13 and 01:48 Bangkok time, schedule at most one inspection per slot. Late rounds are at least ten minutes apart. No new inspection after 02:15. No fourth night. Check quota before accepting work and before AI use. At or below 50% weekly remaining, stop both AI lanes. Unknown meter readings do not grant access.
 - The journal binds each returned Oracle ticket ID to its scheduled scope. Only its first unmodified claim may inspect the two named UI files in a clean checkout. One model call per inspection. Record the revision and evidence. Accept a clean finding without a patch. Require overlap checks, edit policy and project tests for a PR. No automatic deployment for self-initiated changes. Review uncertain outcomes in the original ticket and GitHub before continuing.
 - At 02:40 publish one owner report on /dashboard#night-report and mirror counts and trusted PR links to Discord. Check the journal for delivery before resending anything. No staff access to private reports.
+
+### โหมดต่อเนื่องสำหรับ Business และ Night
+
+เปิดเฉพาะ Production ที่ต้องการด้วย `WORK_CENTER_CONTINUOUS=1` คง `WORK_CENTER_DISPATCH=1` และวันเริ่มเดิมไว้ ฝั่ง Mac ตั้ง `WORK_CENTER_PILOT=continuous-v1` และ `WORK_CENTER_BUDGET=weekly-reserve` ใช้ทะเบียนงานเดิมและตัวทำงานเพียงชุดเดียว หยุดตัวเดิมขณะว่าง ตรวจว่าไม่มี lease หรือผลที่ยังไม่ทราบ แล้วจึงเริ่มรุ่นใหม่ ตรวจคำตอบ waiting ด้วยสิทธิ์ Business ว่า continuous เป็นจริงและตรวจ journal ว่า commit ตรงกับ Production
+
+- วันทำงานเริ่มเที่ยงคืนกรุงเทพฯ รับงานกะกลางคืนถึงก่อน 02.30 น. รายงานตั้งแต่ 02.40 น. เปิดรับงาน Business ต่อเวลา 03.00 น. งาน Business มีสิทธิ์ก่อนในช่วงกะกลางคืน
+- หมุนหัวข้อตรวจทุกสามคืน ใช้รหัสเฉพาะวันที่และรอบ เก็บประวัติใน journal และ Dashboard ตัวทำงานเก็บสถานะล่าสุดไว้ประมาณสองสัปดาห์
+- เมื่อเหลือไม่เกิน 50% ให้หยุดทั้งสองคิว รอข้อมูลใหม่ที่ยืนยันว่าเริ่มรอบสัปดาห์ใหม่และมีงบพอ หากตรวจไม่ได้ให้งดทำงาน หากยืนยันผลเดิมไม่ได้ต้องตรวจรายการเดิมก่อนเสมอ
+- เงื่อนไขปล่อยงานเหมือนเดิม ให้หยุดตัวทำงานและปิด dispatch หากต้องพักทั้งสองทีม การปิดโหมดต่อเนื่องทั้งสองฝั่งคืนข้อจำกัดสามคืนเดิมโดยไม่เปลี่ยนวันเริ่ม

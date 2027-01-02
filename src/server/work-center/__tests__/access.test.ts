@@ -85,3 +85,23 @@ test("optional early intake never grants an early night slot or extends the pilo
   expect(inPilot(day, now + 3 * 86400000, false, true)).toBe(false);
   expect(workerCommand.safeParse({ action: "waiting" }).success).toBe(true);
 });
+
+it("continues only opted-in dispatch, retaining Thai shift boundaries", () => {
+  const at = (time: string, night: boolean) =>
+    inPilot(
+      "2027-01-02",
+      Date.parse("2028-01-05T" + time + ":00+07:00"),
+      night,
+      false,
+      true,
+    );
+  expect(at("00:00", true)).toBe(true);
+  expect(at("02:29", false)).toBe(true);
+  expect(at("02:30", true)).toBe(false);
+  expect(at("02:59", false)).toBe(false);
+  expect(at("03:00", false)).toBe(true);
+  expect(at("03:00", true)).toBe(false);
+  expect(
+    inPilot("2027-02-29", Date.parse("2028-01-01"), false, false, true),
+  ).toBe(false);
+});

@@ -52,7 +52,8 @@ export function mirror(file, request = fetch) {
     blocked,
   }) => {
     if (
-      ![1, 2, 3].includes(day) ||
+      !Number.isSafeInteger(day) ||
+      day < 1 ||
       !Number.isSafeInteger(errors) ||
       errors < 0 ||
       (main != null && (!Number.isSafeInteger(main) || main < 1))

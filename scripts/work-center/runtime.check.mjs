@@ -176,6 +176,13 @@ test("disallow unclear subscription, credits, unverified protocol or stale meter
     WORK_CENTER_USAGE_ONLY: "subscription-no-overflow",
   };
   assert.equal(publicConfig(env).dayEnabled, false);
+  const forever = { ...env, WORK_CENTER_PILOT: "continuous-v1" };
+  assert.throws(() => publicConfig(forever));
+  assert.equal(
+    publicConfig({ ...forever, WORK_CENTER_BUDGET: "weekly-reserve" })
+      .continuous,
+    true,
+  );
   for (const patch of [
     { WORK_CENTER_DAY_ENABLED: "1" },
     {
