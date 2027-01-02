@@ -88,7 +88,12 @@ const add = () =>
     for (let i = 0; i < 4; i++) {
       const entry = (await reserve())!;
       expect(entry.pr).toEqual(i < 2 ? null : 42);
-      if (i === 2) expect(entry.history).toHaveLength(2);
+      expect(entry).toMatchObject({ actor: i === 0 ? "team" : "chat" });
+      if (i === 2)
+        expect(entry.history).toMatchObject([
+          { actor: "chat", kind: "chat_start" },
+          { actor: "team", kind: "submitted" },
+        ]);
       expect(JSON.stringify(entry)).not.toContain("private");
       await settle({
         action: "settle",
@@ -121,6 +126,7 @@ const add = () =>
     for (const pr of [null, null, null, 23, 24, 24, 24]) {
       const item = (await reserve())!;
       expect(item.pr).toBe(pr);
+      expect(item).toMatchObject({ actor: i === 0 ? "team" : "business" });
       if (i === 3) expect(item.history.length).toBe(3);
       await settle({
         action: "settle",
@@ -159,5 +165,167 @@ const add = () =>
     expect(
       (await feed(true)).notices.filter((n) => n.kind === "delivery_review"),
     ).toHaveLength(2);
+  });
+
+  it("edits the same job across a pause and denies a cross-job receipt", async () => {
+    const { id } = await add();
+    const take = async () => (await reserve(true))!;
+    const msg = "123456789012345678";
+    const first = await take();
+    expect(first.mode).toBe("post");
+    await settle({
+      action: "settle",
+      receipt: first.receipt,
+      result: "sent",
+      message: msg,
+    });
+    const cmd = { id, system: "mobile" as const };
+    await chat({ ...cmd, version: 1, phase: "started" });
+    const second = await take();
+    expect(second).toMatchObject({ mode: "edit", target: msg });
+    const ack = {
+      action: "settle" as const,
+      receipt: second.receipt,
+      result: "edited" as const,
+      target: msg,
+    };
+    await expect(
+      settle({ ...ack, target: "323456789012345678" }),
+    ).rejects.toThrow("CONFLICT");
+    await settle(ack);
+    await settle(ack);
+    await chat({ ...cmd, version: 2, phase: "review", pr: 41 });
+    const alert = await take();
+    expect(alert).toMatchObject({ mode: "alert", target: msg, pr: 41 });
+    await settle({
+      action: "settle",
+      receipt: alert.receipt,
+      result: "sent",
+      message: "223456789012345678",
+      target: msg,
+    });
+    await chat({ ...cmd, version: 3, phase: "completed" });
+    expect(await take()).toMatchObject({ mode: "edit", target: msg, pr: 41 });
+  });
+  it("groups routine patrol, but its first actionable result creates a card", async () => {
+    const { id } = await submit("oracle", {
+      title: "ตรวจคุณภาพ · หน้าส่งออกใบสมัคร",
+      kind: "other",
+      system: "dashboard",
+      note: "private",
+      images: [],
+      key: randomUUID(),
+      urgent: false,
+    });
+    const { lease } = (await claim(true, "jt-night-test"))!;
+    for (let i = 0; i < 2; i++) {
+      const row = (await reserve(true))!;
+      expect(row).toMatchObject({
+        mode: "grouped",
+        actor: "night",
+        topic: "export",
+      });
+      const ack = {
+        action: "settle" as const,
+        receipt: row.receipt,
+        result: "grouped" as const,
+      };
+      await settle(ack);
+      await settle(ack);
+    }
+    await finish({
+      id,
+      lease,
+      state: "paused",
+      summary: "ทดสอบไม่ผ่าน ยังไม่เปิด PR",
+      checkpoint: "private",
+    });
+    expect(await reserve(true)).toMatchObject({
+      mode: "post",
+      reason: "tests",
+      actor: "night",
+    });
+  });
+
+  it("one post plus six edits across a full release with both PRs", async () => {
+    const { id } = await submit("team", {
+      title: "ปุ่มส่งออก private",
+      kind: "bug",
+      system: "dashboard",
+      note: "private",
+      images: [],
+      urgent: false,
+      key: randomUUID(),
+    });
+    const msg = "923456789012345678";
+    const modes: string[] = [];
+    const deliver = async (pr: number | null) => {
+      const item = (await reserve(true))!;
+      modes.push(item.mode!);
+      expect(item.pr).toBe(pr);
+      expect(item.occurredAt).toBeInstanceOf(Date);
+      expect(JSON.stringify(item)).not.toContain("private");
+      if (item.kind === "completed")
+        expect(item).toMatchObject({
+          actor: "business",
+          reason: "blue",
+          topic: "export",
+        });
+      const ack =
+        item.mode === "post"
+          ? { result: "sent" as const, message: msg }
+          : { result: "edited" as const, target: msg };
+      await settle({ action: "settle", receipt: item.receipt, ...ack });
+    };
+    await deliver(null);
+    const { lease } = (await claim(false, "jt-business-test"))!;
+    await deliver(null);
+    await progress(id, lease, "testing");
+    await deliver(null);
+    await progress(id, lease, "preview", 21);
+    await deliver(21);
+    await progress(id, lease, "promote", 22);
+    await deliver(22);
+    await progress(id, lease, "deploying", 22);
+    await deliver(22);
+    await finish({
+      id,
+      lease,
+      state: "completed",
+      summary: "ขึ้น Production และตรวจหน้าเว็บผ่านแล้ว · PR #22 · blue",
+      checkpoint: "private",
+    });
+    await deliver(22);
+    expect(modes).toEqual([
+      "post",
+      "edit",
+      "edit",
+      "edit",
+      "edit",
+      "edit",
+      "edit",
+    ]);
+    expect(await reserve(true)).toBeNull();
+  });
+  it("groups stale chat events and keeps the latest result and PR", async () => {
+    const { id } = await add();
+    const cmd = { id, system: "mobile" as const };
+    await chat({ ...cmd, version: 1, phase: "review", pr: 41 });
+    await chat({ ...cmd, version: 2, phase: "completed" });
+    for (let i = 0; i < 2; i++) {
+      const row = (await reserve(true))!;
+      expect(row.mode).toBe("grouped");
+      await settle({
+        action: "settle",
+        receipt: row.receipt,
+        result: "grouped",
+      });
+    }
+    expect(await reserve(true)).toMatchObject({
+      mode: "post",
+      kind: "completed",
+      pr: 41,
+      actor: "chat",
+    });
   });
 });
