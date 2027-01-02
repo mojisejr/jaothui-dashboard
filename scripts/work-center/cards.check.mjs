@@ -107,3 +107,19 @@ test("all stages link to the exact diff when known, never invent a number", () =
     assert.ok(linked.description.includes(linked.url + "/files"));
   }
 });
+test("rollback notifications link to PR without printing untrusted text", () => {
+  for (const rollback of ["restored", "uncertain"]) {
+    const c = jobCard({
+      ...base,
+      kind: "paused",
+      system: "web",
+      pr: 31,
+      review: false,
+      rollback,
+      text: "private",
+    });
+    assert.match(c.content, /ย้อนรุ่น/);
+    assert.match(c.embeds[0].url, /pull\/31/);
+    assert.doesNotMatch(JSON.stringify(c), /private/);
+  }
+});

@@ -1,79 +1,11 @@
 // Only the trusted worker calls this module. Never accept a release tier or repository from a model.
 import { setTimeout as delay } from "node:timers/promises";
+import { monitor } from "./release-health.mjs";
 const sites = new Map([
-  [
-    "dashboard",
-    ["jaothui-dashboard", "https://dboard.jaothui.com/dashboard/jobs"],
-  ],
-  ["web", ["jaothui-front", "https://www.jaothui.com/v2"]],
-  ["event", ["jaothui-event", "https://jaothui-events.vercel.app/"]],
+  ["dashboard", "jaothui-dashboard"],
+  ["web", "jaothui-front"],
+  ["event", "jaothui-event"],
 ]);
-const spelling = [
-  ["อัพเดท", "อัปเดต"],
-  ["อัพเดต", "อัปเดต"],
-  ["อัปเดท", "อัปเดต"],
-  ["เวอร์ชั่น", "เวอร์ชัน"],
-  ["แอพพลิเคชั่น", "แอปพลิเคชัน"],
-  ["คลิ๊ก", "คลิก"],
-  ["ดาวโหลด", "ดาวน์โหลด"],
-  ["ลิ้งค์", "ลิงก์"],
-  ["ลิงค์", "ลิงก์"],
-  ["ค้นหาา", "ค้นหา"],
-];
-export function releaseCandidate(job, files, changes, ts) {
-  if (
-    !sites.has(job.system) ||
-    !["team", "owner"].includes(job.source) ||
-    job.approval ||
-    job.recovering ||
-    changes.length !== 1
-  )
-    return false;
-  const [{ path, content }] = changes;
-  if (
-    !/^(src\/)?(components|features|pages)\/[\w/-]+\.tsx$/.test(path) ||
-    /auth|admin|server|api|work-center|wallet|pay|policy|checkout|permission|legal|consent|register|registration|login|security|transaction|billing|settings|mint|contract|identity|role|secret|token|layout|_app|_document|middleware|account/i.test(
-      path,
-    )
-  )
-    return false;
-  const text = files.get(path);
-  if (!text || text === content) return false;
-  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-  if (source.parseDiagnostics.length) return false;
-  // Exactly one existing presentation node can differ. All executable bytes must match.
-  function visit(n) {
-    if (ts.isJsxText(n) && ts.isJsxElement(n.parent)) {
-      const open = n.parent.openingElement;
-      if (!/^(p|span|h[1-6]|small|li|div)$/.test(open.tagName.getText(source)))
-        return false;
-      for (let x = n.parent; x; x = x.parent) {
-        if (!ts.isJsxElement(x)) continue;
-        if (
-          /^(script|style|form|a|label|button|option|Link|Pressable)$/i.test(
-            x.openingElement.tagName.getText(source),
-          ) ||
-          x.openingElement.attributes.properties.some(
-            (p) =>
-              ts.isJsxSpreadAttribute(p) ||
-              /^(on[A-Z]|role|contentEditable)/.test(p.name.getText(source)),
-          )
-        )
-          return false;
-      }
-      const label = text.slice(n.pos, n.end);
-      if (label.length > 180 || !/^[\sก-๛A-Za-z]+$/u.test(label)) return false;
-      return spelling.some(
-        ([from, to]) =>
-          label.includes(from) &&
-          content ===
-            text.slice(0, n.pos) + label.replace(from, to) + text.slice(n.end),
-      );
-    }
-    return ts.forEachChild(n, (child) => visit(child) || undefined) === true;
-  }
-  return visit(source);
-}
 const ensure = (value) => {
   if (!value) throw Error("release evidence missing");
 };
@@ -82,18 +14,6 @@ const oid = (x) => {
   return x;
 };
 const checkNumber = (x) => Number.isSafeInteger(x) && x > 0 && x < 1e9;
-async function siteReady(url) {
-  const response = await fetch(url, {
-    redirect: "error",
-    cache: "no-store",
-    signal: AbortSignal.timeout(10000),
-  });
-  return (
-    response.status === 200 &&
-    response.headers.get("content-type")?.includes("text/html") &&
-    /<(?:html|HTML)\b/.test(await response.text())
-  );
-}
 export async function promote({
   job,
   t,
@@ -107,12 +27,17 @@ export async function promote({
   progress,
   watch = guard,
   wait = () => delay(7000),
-  smoke = siteReady,
+  io,
+  tier,
+  timeLeft,
+  makeMonitor = monitor,
 }) {
   const site = sites.get(job.system);
   ensure(
     site &&
-      site[0] === t.repo &&
+      io &&
+      ["green", "blue"].includes(tier) &&
+      site === t.repo &&
       t.base === "staging" &&
       t.branch === "work-center/jt-" + job.id &&
       checkNumber(pr),
@@ -121,6 +46,7 @@ export async function promote({
   const link = (n) => "https://github.com/" + repo + "/pull/" + n;
   const ref = async (branch) =>
     oid((await api("branches/" + branch)).commit.sha);
+  const health = makeMonitor({ system: job.system, io, save, watch, ref });
   const treeOf = async (hash) => {
     const commit = await api("git/commits/" + oid(hash));
     ensure(commit.sha === hash);
@@ -170,6 +96,12 @@ export async function promote({
       ensure(row.mergeable === true && row.mergeable_state === "clean");
       return true;
     });
+    if (to === "main") {
+      ensure(timeLeft() >= 240000);
+      await health.baseline(old);
+      ensure((await ref("staging")) === exact);
+    }
+    if (to === "staging") ensure(timeLeft() >= 395000);
     const reviews = await api("pulls/" + n + "/reviews");
     ensure(
       reviews.length < 30 &&
@@ -216,6 +148,9 @@ export async function promote({
     const outstanding = () =>
       api("pulls?state=open&base=main&head=mojisejr%3Astaging");
     ensure(!(await outstanding()).length);
+    step = "ตรวจรุ่นเดิมและหน้า Production ก่อนรวม";
+    await health.baseline(main);
+    ensure((await ref("main")) === main);
     step = "ตรวจผลการรวมเข้า staging";
     const stage = await merge(pr, t.branch, "staging", head, base);
     step = "ตรวจ staging ก่อนเปิด PR เข้า main";
@@ -230,7 +165,14 @@ export async function promote({
       title: "[" + tag + "] ตรวจและเผยแพร่จาก staging",
       base: "main",
       head: "staging",
-      body: "Source #" + pr + "\n\nTested tree `" + tree + "`",
+      body:
+        "Policy: " +
+        tier +
+        "\nSource #" +
+        pr +
+        "\n\nTested tree `" +
+        tree +
+        "`",
       maintainer_can_modify: false,
     });
     ensure(
@@ -245,7 +187,11 @@ export async function promote({
     step = "ตรวจผลการรวมเข้า main";
     production = await merge(latest, "staging", "main", stage, main);
     step = "ตรวจผล Production";
-    await progress("deploying", latest);
+    try {
+      await progress("deploying", latest);
+    } catch {
+      save("progress-unavailable", { pr: latest });
+    }
     await retry(async () => {
       const list = await api("deployments?environment=Production&per_page=1");
       const d = list[0];
@@ -266,12 +212,36 @@ export async function promote({
       );
       return true;
     });
-    ensure((await smoke(site[1])) && (await ref("main")) === production);
-    save("production-verified", { id: job.id, production, pr: latest });
+    step = "ยืนยันรุ่นและตรวจหน้าเว็บหลังปล่อย";
+    const result = await health.verify(production);
+    if (result.status !== "healthy") {
+      const status =
+        result.status === "restored"
+          ? "ย้อนกลับรุ่นเดิมและตรวจผ่านแล้ว ให้แก้ main ก่อนปล่อยต่อ"
+          : "ยังยืนยันการย้อนรุ่นไม่ได้ ตรวจ Vercel ก่อน ห้ามสั่งซ้ำ";
+      return {
+        state: "paused",
+        summary: status + " · PR #" + latest,
+        checkpoint: [proof(), tier, result.id, result.target, status].join(
+          "\n",
+        ),
+      };
+    }
+    save("production-verified", {
+      id: job.id,
+      production,
+      pr: latest,
+      tier,
+      deployment: result.id,
+    });
     return {
       state: "completed",
-      summary: "ขึ้น Production และตรวจหน้าเว็บผ่านแล้ว · PR #" + latest,
-      checkpoint: proof(),
+      summary:
+        "ขึ้น Production และตรวจหน้าเว็บผ่านแล้ว · PR #" +
+        latest +
+        " · " +
+        tier,
+      checkpoint: [proof(), tier, result.id].join("\n"),
     };
   } catch {
     save("promotion-hold", { id: job.id, pr: latest, step });

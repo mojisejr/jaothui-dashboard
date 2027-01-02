@@ -174,6 +174,12 @@ export async function reserve() {
     }
     return {
       ...safe,
+      ...(row.kind === "paused" &&
+      text.startsWith("ย้อนกลับรุ่นเดิมและตรวจผ่านแล้ว")
+        ? { rollback: "restored" }
+        : row.kind === "paused" && text.startsWith("ยังยืนยันการย้อนรุ่นไม่ได้")
+          ? { rollback: "uncertain" }
+          : {}),
       topic: topic(title, category),
       pr,
       history,

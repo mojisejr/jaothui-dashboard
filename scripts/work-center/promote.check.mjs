@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { releaseCandidate, promote } from "./promote.mjs";
+import { promote } from "./promote.mjs";
+import { classify } from "./eligibility.mjs";
+const releaseCandidate = (...args) => classify(...args) === "green";
 import { createRequire } from "node:module";
 const ts = createRequire(import.meta.url)("typescript");
 const path = "src/components/Welcome.tsx";
@@ -146,7 +148,18 @@ function fixture(fail = "") {
     progress: async (phase, pr) => progress.push([phase, pr]),
     save: (op, data) => log.push([op, data]),
     wait: async () => {},
-    smoke: async () => fail !== "http",
+    io: {},
+    tier: "green",
+    timeLeft: () => 450000,
+    makeMonitor: () => ({
+      baseline: async () => {
+        if (fail === "baseline") throw Error("unverified");
+      },
+      verify: async () => {
+        if (fail === "http") throw Error("http");
+        return { status: "healthy", id: "ok" };
+      },
+    }),
   };
   return { writes, progress, log, opts };
 }
@@ -184,5 +197,47 @@ test("failed evidence, drift, ambiguous replies, expired lease and failed smoke 
     if (["base", "ci", "head", "lease", "review", "other"].includes(err))
       assert.equal(f.writes.length, 0, err);
     if (err === "tree") assert.equal(f.writes.length, 1);
+  }
+});
+
+test("both merge steps check the live site and preserve rollback evidence for the owner", async () => {
+  for (const scenario of [
+    "baseline",
+    "expired",
+    "late",
+    "changed",
+    "restored",
+    "uncertain",
+  ]) {
+    const f = fixture();
+    let count = 0;
+    f.opts.timeLeft = () =>
+      scenario === "expired" || (scenario === "late" && f.writes.length > 0)
+        ? 90000
+        : 450000;
+    f.opts.makeMonitor = () => ({
+      baseline: async (s) => {
+        assert.equal(s, sha(2));
+        count++;
+        if (scenario === "baseline" || (scenario === "changed" && count === 2))
+          throw Error("bad");
+      },
+      verify: async (s) => {
+        assert.equal(s, sha(5));
+        return { status: scenario, id: "new", target: "old" };
+      },
+    });
+    const out = await promote(f.opts);
+    assert.equal(out.state, "paused");
+    assert.equal(
+      f.writes.length,
+      ["baseline", "expired"].includes(scenario)
+        ? 0
+        : ["late", "changed"].includes(scenario)
+          ? 2
+          : 3,
+    );
+    if (scenario === "restored") assert.match(out.summary, /ย้อนกลับรุ่นเดิม/);
+    if (scenario === "uncertain") assert.match(out.summary, /ห้ามสั่งซ้ำ/);
   }
 });
