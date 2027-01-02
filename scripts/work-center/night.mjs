@@ -84,7 +84,7 @@ const rounds = [
 ];
 export const slots = [3, 38, 73, 108];
 export function patrolSpec(start, day, slot) {
-  const [system, label] = rounds[day - 1][slot];
+  const [system, label] = rounds[(day - 1) % rounds.length][slot];
   const key = createHash("sha256")
     .update("jt-qa-v1:" + start + ":" + day + ":" + slot)
     .digest("hex")
@@ -99,7 +99,7 @@ export function patrolSpec(start, day, slot) {
     note:
       "กะ " +
       day +
-      "/3 รอบ " +
+      " รอบ " +
       (slot + 1) +
       " • ตรวจจากโค้ดจริงเรื่องการแสดงผลเมื่อโหลดช้า ข้อมูลว่าง หรือเกิดข้อผิดพลาด และปุ่มที่ผู้ใช้กดไม่ได้ แก้เฉพาะจุดที่มีหลักฐาน",
   };
@@ -123,7 +123,7 @@ export function authorizePatrol(job, start, day, ids = []) {
     )
   )
     return null;
-  const [, label, ...paths] = rounds[day - 1][i];
+  const [, label, ...paths] = rounds[(day - 1) % rounds.length][i];
   const scope = Object.freeze({
     label,
     paths: Object.freeze(paths.map((s) => s + ".tsx")),

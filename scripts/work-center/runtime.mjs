@@ -6,9 +6,12 @@ import { windowAt } from "./controller.mjs";
 
 export function publicConfig(env) {
   const start = env.WORK_CENTER_START;
+  const continuous = env.WORK_CENTER_PILOT === "continuous-v1";
   const origin = new URL(env.WORK_CENTER_ORIGIN);
   if (
-    env.WORK_CENTER_PILOT !== "three-night-pilot" ||
+    (continuous
+      ? env.WORK_CENTER_BUDGET !== "weekly-reserve"
+      : env.WORK_CENTER_PILOT !== "three-night-pilot") ||
     env.WORK_CENTER_USAGE_ONLY !== "subscription-no-overflow" ||
     origin.protocol !== "https:" ||
     origin.origin !== env.WORK_CENTER_ORIGIN ||
@@ -28,6 +31,7 @@ export function publicConfig(env) {
   windowAt(start, Date.now());
   return {
     start,
+    continuous,
     weekly: env.WORK_CENTER_BUDGET === "weekly-reserve",
     dir: env.WORK_CENTER_STATE,
     bin: env.WORK_CENTER_CODEX,

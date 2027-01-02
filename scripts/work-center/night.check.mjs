@@ -194,3 +194,44 @@ test("shift card surfaces the quota stop and decisions even when no check ran", 
   assert.match(card, /ยังไม่ได้ตรวจเว็บ/);
   assert.doesNotMatch(card, /ผ่าน 0\/0/);
 });
+
+test("continuous patrol rotates after night three with unique keys, one summary per date", async () => {
+  const h = setup();
+  h.ctx.continuous = true;
+  const sent = [];
+  h.ctx.mirror = async (e) => {
+    sent.push(e.day);
+    return "confirmed";
+  };
+  h.ctx.meter = async () => {
+    const time = h.ctx.now();
+    return {
+      time,
+      reset:
+        Date.UTC(2030, 5, 7) +
+        Math.floor((time - Date.UTC(2030, 5, 0)) / 604800000) * 604800000,
+      used: 14,
+      minFree: 86,
+    };
+  };
+  for (let day = 1; day <= 35; day++) {
+    for (const m of [3, 4, 5]) await h.run(day, 0, m);
+    await h.run(day, 2, 40);
+    h.ctx.state = structuredClone(h.ctx.state);
+    await h.run(day, 2, 45);
+  }
+  assert.equal(h.drafts.length, 35);
+  assert.equal(h.jobs[0].title, h.jobs[3].title);
+  assert.equal(new Set(h.jobs.map((j) => j.key)).size, 35);
+  assert.equal(sent.length, 35);
+  assert.equal(h.trace.reports.length, 35);
+  assert.match(h.trace.reports.at(-1), /^กะ 35 · 2030-07-05/);
+  assert.doesNotMatch(
+    h.trace.reports.join("\n"),
+    /\/3 ·|ปิดการทดลอง|สรุปทดลอง/,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(shiftCard({ day: 35, errors: 0 })),
+    /35\/3/,
+  );
+});

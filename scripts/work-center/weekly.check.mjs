@@ -247,3 +247,57 @@ test("unknown meter inside claim aborts that job, next job requires a fresh vali
   assert.equal(await f.h.run(1, 12, 2), "decision");
   assert.equal(f.h.ctx.state.calls, 2);
 });
+
+test("continuous Business resumes only after verified weekly reset, never on stale or missing meter", async () => {
+  const h = harness({ weekly: true, continuous: true });
+  h.ctx.meter = meter(h, 50);
+  h.add(job);
+  assert.equal(await h.run(3, 3), "hold");
+  h.ctx.state = structuredClone(h.ctx.state);
+  const fresh = async () => ({
+    time: h.ctx.now(),
+    used: 1,
+    minFree: 95,
+    reset: Date.UTC(2030, 5, 14),
+  });
+  h.ctx.meter = fresh;
+  assert.equal(await h.run(4, 12), "hold");
+  h.ctx.meter = async () => {
+    throw Error("offline");
+  };
+  assert.equal(await h.run(8, 12), "hold");
+  h.ctx.meter = async () => ({ ...(await fresh()), time: h.ctx.now() - 61000 });
+  assert.equal(await h.run(8, 12, 1), "hold");
+  assert.equal(h.trace.roles.length, 0);
+  assert.ok(h.ctx.state.reserveStop);
+  h.ctx.meter = fresh;
+  assert.equal(await h.run(8, 12, 2), "decision");
+  assert.equal(h.trace.roles.length, 1);
+  assert.equal(h.ctx.state.ledger.resetAnchor, Date.UTC(2030, 5, 14));
+});
+test("floor reached during work releases only the settled job, never an uncertain finish", async () => {
+  const h = harness({
+    weekly: true,
+    continuous: true,
+    prepare: async () => ({ clean() {} }),
+  });
+  h.ctx.meter = meter(h, 49);
+  h.ctx.inspect = async () => {
+    h.ctx.meter = meter(h, 50);
+    return { reason: "r", suggestion: "s" };
+  };
+  h.add(job);
+  assert.equal(await h.run(4, 12), "paused");
+  assert.ok(h.ctx.state.reserveStop);
+  assert.ok(!h.ctx.state.pendingAnalysis);
+  h.ctx.state.incident = true;
+  h.ctx.meter = async () => ({
+    time: h.ctx.now(),
+    used: 1,
+    minFree: 95,
+    reset: Date.UTC(2030, 5, 14),
+  });
+  h.add(job);
+  assert.equal(await h.run(8, 12), "hold");
+  assert.equal(h.ctx.state.calls, 1);
+});
