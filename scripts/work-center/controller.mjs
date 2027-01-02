@@ -1,3 +1,4 @@
+import { patrolTopic, reportReason } from "./report-labels.mjs";
 import { createHash } from "node:crypto";
 import { patrolSpec, authorizePatrol, slots } from "./night.mjs";
 import { baseline } from "./baseline.mjs";
@@ -399,6 +400,20 @@ export async function tick(ctx) {
             errors: shift.errors,
             ...(patrol
               ? {
+                  date: new Date(
+                    Date.parse(start + "T00:00:00Z") + (w.day - 1) * DAY,
+                  )
+                    .toISOString()
+                    .slice(0, 10),
+                  results: shift.reportRows ?? [],
+                  holds: Object.entries(state.releaseHolds ?? {}).map(
+                    ([system, hold]) => ({
+                      system,
+                      job: hold.job,
+                      pr: hold.pr,
+                    }),
+                  ),
+                  checks: shift.probes ?? [],
                   audits: shift.audits ?? 0,
                   decisions: shift.decisions ?? 0,
                   reserved: !!state.reserveStop,
@@ -1059,6 +1074,15 @@ export async function tick(ctx) {
   }
   if (patrol && w.mode === "night") {
     const pr = Number(result.summary.match(/PR #(\d+)/)?.[1]);
+    (shift.reportRows ??= []).push({
+      job: job.id,
+      actor: night ? "night" : "business",
+      system: job.system,
+      kind: result.state,
+      ...(scope ? { topic: patrolTopic(job.title) } : {}),
+      reason: reportReason(result.state, result.summary),
+      ...(pr ? { pr } : {}),
+    });
     if (pr) (shift.prs ??= []).push({ system: job.system, pr });
     if (result.state === "decision")
       shift.decisions = (shift.decisions ?? 0) + 1;

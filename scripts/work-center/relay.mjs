@@ -7,30 +7,65 @@ export const projects = {
   "jaothui-event": "event",
 };
 export async function send(item, url, request = fetch) {
+  if (item.mode === "grouped") return { result: "grouped" };
+  if (item.mode && !["post", "edit", "alert"].includes(item.mode))
+    return { result: "rejected" };
+  const editing = item.mode === "edit" || item.mode === "alert";
+  if (editing && !/^\d{17,21}$/.test(item.target))
+    return { result: "rejected" };
   try {
-    const r = await request(url + "?wait=true", {
-      method: "POST",
-      body: JSON.stringify(jobCard(item)),
-      headers: { "Content-Type": "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(10000),
+    const card = jobCard(item);
+    const deliver = async (edit, payload) => {
+      const r = await request(
+        edit ? url + "/messages/" + item.target : url + "?wait=true",
+        {
+          method: edit ? "PATCH" : "POST",
+          body: JSON.stringify(payload),
+          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (r.status === 429) {
+        const body = await r.json().catch(() => null);
+        const seconds = Number(
+          body?.retry_after ?? r.headers.get("retry-after"),
+        );
+        if (seconds > 86400) return { result: "rejected" };
+        return {
+          result: "retry",
+          delay:
+            Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 60,
+        };
+      }
+      if (r.status >= 500)
+        return { result: !edit && item.mode ? "unknown" : "retry" };
+      if (!r.ok) return { result: "rejected" };
+      const data = await r.json();
+      if (edit)
+        return data?.id === item.target
+          ? { result: "edited", target: item.target }
+          : { result: "unknown" };
+      return typeof data?.id === "string" && /^\d{17,21}$/.test(data.id)
+        ? { result: "sent", message: data.id }
+        : { result: "unknown" };
+    };
+    if (!editing) return await deliver(false, card);
+    const edit = await deliver(true, card);
+    if (edit.result !== "edited" || item.mode !== "alert") return edit;
+    const alert = await deliver(false, {
+      content:
+        card.content +
+        " · " +
+        card.embeds[0].title +
+        "\n" +
+        card.embeds[0].description.split("\n").slice(0, 2).join(" · ") +
+        " · [เปิดรายละเอียด](<" +
+        card.embeds[0].url +
+        ">)",
+      allowed_mentions: { parse: [] },
     });
-    if (r.status === 429) {
-      const body = await r.json().catch(() => null);
-      const seconds = Number(body?.retry_after ?? r.headers.get("retry-after"));
-      if (seconds > 86400) return { result: "rejected" };
-      return {
-        result: "retry",
-        delay:
-          Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 60,
-      };
-    }
-    if (r.status >= 500) return { result: "retry" };
-    if (!r.ok) return { result: "rejected" };
-    const data = await r.json();
-    return typeof data?.id === "string" && /^\d{17,21}$/.test(data.id)
-      ? { result: "sent", message: data.id }
-      : { result: "unknown" };
+    return alert.result === "sent" ? { ...alert, target: item.target } : alert;
   } catch (err) {
     return {
       result: [
@@ -51,7 +86,7 @@ export async function drain(post, discord, journal) {
     journal.done();
   }
   for (let n = 0; n < 12; n++) {
-    const { item } = await post({ action: "take" });
+    const { item } = await post({ action: "take", compact: true });
     if (!item) return n;
     const ack = {
       action: "settle",
@@ -61,7 +96,7 @@ export async function drain(post, discord, journal) {
     journal.put(ack);
     await post(ack);
     journal.done();
-    if (ack.result !== "sent") return n;
+    if (!["sent", "edited", "grouped"].includes(ack.result)) return n;
   }
   return 12;
 }

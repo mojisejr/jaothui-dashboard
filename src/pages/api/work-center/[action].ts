@@ -68,7 +68,7 @@ async function run(req: NextApiRequest) {
       return delivery.ticket(delivery.lookup.parse(payload).id);
     if (action === "chat") return delivery.chat(delivery.change.parse(payload));
     const cmd = delivery.command.parse(payload);
-    if (cmd.action === "take") return { item: await delivery.reserve() };
+    if (cmd.action === "take") return { item: await delivery.reserve(cmd.compact) };
     await delivery.settle(cmd);
     return ok;
   }

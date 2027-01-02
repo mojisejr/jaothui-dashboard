@@ -235,3 +235,25 @@ test("continuous patrol rotates after night three with unique keys, one summary 
     /35\/3/,
   );
 });
+test("night report distinguishes a clean inspection from an unmerged change", async () => {
+  const h = setup();
+  let card;
+  h.ctx.mirror = async (input) => {
+    card = shiftCard(input);
+    return "confirmed";
+  };
+  for (const m of [3, 38, 73, 108]) {
+    await h.run(2, 0, m);
+    await h.run(2, 0, m + 1);
+    await h.run(2, 0, m + 2);
+  }
+  await h.run(2, 2, 41);
+  const report = card.embeds[0];
+  assert.match(report.footer.text, /2030-06-02/);
+  assert.match(
+    report.description,
+    /Night Team · Mobile.*รอคุณนนท์รีวิว.*pull\/87/,
+  );
+  assert.match(report.description, /Dashboard.*ตรวจเสร็จแล้ว/);
+  assert.doesNotMatch(report.description, /ขึ้นระบบจริงแล้ว/);
+});
