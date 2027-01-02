@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { patrolSpec, authorizePatrol, slots } from "./night.mjs";
 import { baseline } from "./baseline.mjs";
 // Single-writer state. The DB lease is authoritative even if this Mac loses its journal.
@@ -167,6 +168,86 @@ function proposeIfReady(reviews, roles, sha, job, ctx) {
     );
   return out;
 }
+// Preserve exact patch bytes. Omit private context lines, never redact and then approve an edit.
+const privateLine =
+  /https?:|www\.|[\w.+-]+@[\w.-]+|(?:[\d๐-๙][ .-]?){8}|(?:sk-|ghp_|eyJ)[A-Za-z0-9_/-]{10}|\b(?:bearer|password|token|secret|api[-_]?key|authorization)\b|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/i;
+function blueEvidence(input, job, draft, plan) {
+  const { base, edits, checks, context } = input ?? {};
+  if (
+    !["dashboard", "event", "web"].includes(job.system) ||
+    base !== draft.base ||
+    typeof base !== "string" ||
+    !/^[a-f0-9]{40}$/.test(base) ||
+    !Array.isArray(edits) ||
+    !edits.length ||
+    edits.length > 8 ||
+    edits.length !== plan.edits?.length ||
+    !Array.isArray(context) ||
+    !context.length ||
+    context.length > 9 ||
+    !Array.isArray(checks) ||
+    !checks.length ||
+    checks.length > 10 ||
+    checks.some(
+      (x) =>
+        typeof x !== "string" ||
+        !/^[a-zA-Z0-9./_ ()=-]{1,160}$/.test(x) ||
+        privateLine.test(x),
+    )
+  )
+    return null;
+  const path = edits[0]?.path;
+  if (
+    typeof path !== "string" ||
+    path.length > 180 ||
+    !/^[\w./()[\]-]+\.tsx$/.test(path) ||
+    path.includes("..") ||
+    privateLine.test(path)
+  )
+    return null;
+  const source = context.find((f) => f?.path === path)?.text;
+  if (typeof source !== "string" || source.length > 36000) return null;
+  const text = source
+    .split("\n")
+    .map((line) => (privateLine.test(line) ? "[omitted]" : line))
+    .join("\n");
+  const patch = [];
+  let size = 0;
+  for (const edit of edits) {
+    const original = plan.edits[patch.length];
+    const { before, after } = edit ?? {};
+    if (
+      edit?.path !== path ||
+      original?.path !== path ||
+      before !== original.before ||
+      after !== original.after ||
+      typeof before !== "string" ||
+      typeof after !== "string" ||
+      (size += before.length + after.length) > 5000 ||
+      !before.trim() ||
+      before === after ||
+      privateLine.test(before) ||
+      privateLine.test(after) ||
+      before.includes("[omitted]") ||
+      after.includes("[omitted]") ||
+      text.split(before).length !== 2
+    )
+      return null;
+    patch.push({ path, before, after });
+  }
+  const data = {
+    system: job.system,
+    base,
+    edits: patch,
+    checks: [...checks],
+    context: [{ path, text }],
+  };
+  const binding = createHash("sha256")
+    .update(JSON.stringify([job.id, job.version, data]))
+    .digest("hex");
+  return { ...data, binding };
+}
+
 export async function tick(ctx) {
   const { start, state, now, save, post } = ctx;
   const weekly = ctx.weekly === true;
@@ -242,6 +323,15 @@ export async function tick(ctx) {
               ...(shift.probes ?? ["ไม่ได้ตรวจหน้าเว็บในกะนี้"]),
               ...(shift.outcomes ?? []),
               ...(state.reserveStop ? ["หยุดเพื่อสำรองโควตา 50%"] : []),
+              ...Object.entries(state.releaseHolds ?? {}).map(
+                ([system, x]) =>
+                  "พักการปล่อย " +
+                  system +
+                  " · ตรวจ JT-" +
+                  x.job +
+                  " PR #" +
+                  x.pr,
+              ),
               ...(state.pendingAnalysis || state.incident
                 ? ["มีรายการที่ยังยืนยันผลไม่ได้ ตรวจบันทึกก่อนทำต่อ"]
                 : []),
@@ -630,10 +720,12 @@ export async function tick(ctx) {
       publishing = false,
       intent = false,
       heartbeat;
+    // Only deployment checks get extra wall time. Never extend model or shift deadlines.
+    const releaseDeadline = Math.min(w.deadline - 30000, deadline + 4 * MINUTE);
     const valid = () =>
       !stop.signal.aborted &&
       !ctx.cancelled?.() &&
-      now() + 15000 < deadline &&
+      now() + 15000 < (intent ? releaseDeadline : deadline) &&
       !meterBlocked &&
       !shift.hold &&
       !state.reserveStop &&
@@ -656,6 +748,12 @@ export async function tick(ctx) {
             });
         }, 20000)
       : undefined;
+    const reserveCall = (role, details = {}) => {
+      shift.calls = (shift.calls ?? 0) + 1;
+      state.calls = (state.calls ?? 0) + 1;
+      state.pendingAnalysis = { day: w.day, role, id: job.id, ...details };
+      save("inspect", { ...state.pendingAnalysis, calls: state.calls });
+    };
     try {
       if (ctx.prepare && !job.approval && (job.source !== "oracle" || scope)) {
         preparing = true;
@@ -689,10 +787,7 @@ export async function tick(ctx) {
           break;
         // Reserve before spawning. An interrupted attempt requires reconciliation.
         inspected++;
-        shift.calls = (shift.calls ?? 0) + 1;
-        state.calls = (state.calls ?? 0) + 1;
-        state.pendingAnalysis = { day: w.day, role, id: job.id };
-        save("inspect", { ...state.pendingAnalysis, calls: state.calls });
+        reserveCall(role);
         const analysis = await ctx.inspect(
           role,
           job,
@@ -801,16 +896,88 @@ export async function tick(ctx) {
           await guard();
           if (!(await check()) || !valid()) throw Error("review guard");
         };
+        let requested = false;
+        const reviewBlue = async (input) => {
+          if (!weekly || requested || intent || state.pendingAnalysis)
+            return false;
+          requested = true;
+          const packet = blueEvidence(input, job, draft, reviews[0]);
+          if (!packet) return false;
+          await releaseGuard();
+          const { binding } = packet;
+          reserveCall("Blue", { binding });
+          let response;
+          try {
+            response = await ctx.inspect(
+              "Blue",
+              { system: job.system },
+              deadline,
+              async () => {
+                try {
+                  await guard();
+                  if (!(await check(true)) || !valid())
+                    throw Error("review hold");
+                } catch (error) {
+                  // A transient lost lease or quota reading must fence this publication.
+                  stop.abort();
+                  throw error;
+                }
+              },
+              undefined,
+              packet,
+            );
+          } catch {
+            // A missing verdict can only fall back to PR after a fresh lease and meter.
+          }
+          await releaseGuard();
+          const approved =
+            response?.verdict === "approve" &&
+            response.binding === binding &&
+            Object.keys(response).every((key) =>
+              ["verdict", "binding", "usage"].includes(key),
+            ) &&
+            blueEvidence(input, job, draft, reviews[0])?.binding === binding;
+          save("analysis", {
+            day: w.day,
+            role: "Blue",
+            id: job.id,
+            binding,
+            approved,
+            usage: response?.usage ?? "unknown",
+          });
+          record(
+            "JT-" +
+              job.id +
+              " • Blue • " +
+              (approved ? "ผ่านการตรวจ" : "รอเจ้าของรีวิว PR"),
+          );
+          return approved;
+        };
         result = await draft.publish(
           reviews[0],
           releaseGuard,
           (op, data) => {
             if (op === "pr-intent") intent = true;
+            // Persist before any irreversible main merge. Other sites can still work.
+            if (op === "merge-intent" && data.to === "main") {
+              (state.releaseHolds ??= {})[job.system] = {
+                job: job.id,
+                pr: data.pr,
+              };
+            }
+            if (
+              op === "production-verified" &&
+              state.releaseHolds?.[job.system]?.job === job.id
+            ) {
+              delete state.releaseHolds[job.system];
+            }
             save(op, data);
           },
           ctx.progress
             ? {
                 watch: guard,
+                reviewBlue,
+                timeLeft: () => releaseDeadline - now(),
                 progress: (phase, pr) =>
                   reply({ action: "progress", ...base, phase, pr }),
               }

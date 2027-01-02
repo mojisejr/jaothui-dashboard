@@ -13,6 +13,7 @@ import {
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { schedule, diagnose } from "./baseline.mjs";
+import { provider } from "./release-health.mjs";
 import { probe } from "./night.mjs";
 import { mirror } from "./discord.mjs";
 import { tick, windowAt } from "./controller.mjs";
@@ -136,12 +137,24 @@ export async function serve(env) {
     };
     if (env.WORK_CENTER_REVIEW === "pull-request-only") {
       const { prepare } = await import("./review.mjs");
+      const enabled =
+        cfg.weekly &&
+        cfg.continuous &&
+        env.WORK_CENTER_PROMOTE === "green-blue-v1" &&
+        !!env.WORK_CENTER_VERCEL;
+      const holds = (state.releaseHolds ??= {});
+      ctx.releaseMode = enabled ? "green-blue-v1" : "pr-only";
       ctx.prepare = (job, signal, scope) =>
         prepare(
           env.WORK_CENTER_PROJECTS,
           job,
           signal,
-          cfg.weekly && env.WORK_CENTER_PROMOTE === "verified-typos-v1",
+          enabled && !holds[job.system]
+            ? {
+                io: provider(env.WORK_CENTER_VERCEL, signal),
+                mode: ctx.releaseMode,
+              }
+            : false,
           scope,
         );
     }
@@ -154,6 +167,7 @@ export async function serve(env) {
     }
     save("start", {
       pilot: cfg.start,
+      releaseMode: ctx.releaseMode ?? "pr-only",
       continuous: cfg.continuous,
       sha: revision(),
     });
