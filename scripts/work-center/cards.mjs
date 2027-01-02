@@ -177,7 +177,7 @@ export function shiftCard({
         ...links.slice(0, 10),
         "[เปิดรายงานบน Dashboard](" + home + ")",
       ].join("\n"),
-      "JAOTHUI   •   คืนที่ " + day + "/3",
+      "JAOTHUI   •   คืนที่ " + day,
     );
   }
   const ref = main ? code(main) : null;
@@ -189,6 +189,6 @@ export function shiftCard({
       "[ดูรายงาน](" +
       home +
       ")",
-    "JAOTHUI   •   คืนที่ " + day + "/3",
+    "JAOTHUI   •   คืนที่ " + day,
   );
 }

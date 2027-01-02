@@ -137,7 +137,8 @@ function digestReport(row?: {
 }): ShiftDigest | undefined {
   if (!row) return;
   const { text, created } = row;
-  const header = /^กะ ([123])\/3 · \d{4}-\d{2}-\d{2}(?: · |\n|$)/.exec(text);
+  const header =
+    /^กะ ([1-9]\d{0,6})(?:\/3)? · \d{4}-\d{2}-\d{2}(?: · |\n|$)/.exec(text);
   if (!header) return;
   const stats =
     /^ตรวจโค้ด (\d{1,3}) รอบ · เปิด PR (\d{1,4}) รายการ · รอตัดสินใจ (\d{1,4}) งาน$/m.exec(

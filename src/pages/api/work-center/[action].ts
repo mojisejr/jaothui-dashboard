@@ -85,11 +85,16 @@ async function run(req: NextApiRequest) {
         Date.now(),
         cmd.action === "claim" || cmd.action === "waiting" ? night : undefined,
         business && process.env.WORK_CENTER_EARLY_BUSINESS === "1",
+        process.env.WORK_CENTER_CONTINUOUS === "1",
       ),
     );
     if (cmd.action === "waiting") {
       requireAccess(business);
-      return { ok: true, waiting: await store.businessWaiting() };
+      return {
+        ok: true,
+        waiting: await store.businessWaiting(),
+        continuous: process.env.WORK_CENTER_CONTINUOUS === "1",
+      };
     }
     if (cmd.action === "report") requireAccess(night);
     if (cmd.action === "claim") requireAccess(cmd.night === night);
@@ -188,6 +193,7 @@ async function run(req: NextApiRequest) {
           Date.now(),
           undefined,
           process.env.WORK_CENTER_EARLY_BUSINESS === "1",
+          process.env.WORK_CENTER_CONTINUOUS === "1",
         ),
       intakeEnabled: process.env.WORK_CENTER_INTAKE === "1",
       decisionsEnabled: verified && process.env.WORK_CENTER_DECISIONS === "1",

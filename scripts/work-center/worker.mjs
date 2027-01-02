@@ -82,7 +82,7 @@ export function journal(dir, start) {
 export async function serve(env) {
   const abort = new AbortController();
   const cfg = { ...publicConfig(env), signal: abort.signal };
-  if (windowAt(cfg.start, Date.now()).mode === "closed") return;
+  if (windowAt(cfg.start, Date.now(), cfg.continuous).mode === "closed") return;
   const unlock = acquire(cfg);
   let disconnect;
   let waiting,
@@ -152,7 +152,11 @@ export async function serve(env) {
         return response.waiting;
       };
     }
-    save("start", { pilot: cfg.start, sha: revision() });
+    save("start", {
+      pilot: cfg.start,
+      continuous: cfg.continuous,
+      sha: revision(),
+    });
     if (env.WORK_CENTER_LISTEN_URL) {
       try {
         const { connectWake } = await import("./notify/listen.mjs");
@@ -166,7 +170,7 @@ export async function serve(env) {
     while (!stopping) {
       pending = false;
       const wait = 60000;
-      const w = windowAt(cfg.start, Date.now());
+      const w = windowAt(cfg.start, Date.now(), cfg.continuous);
       if (w.mode === "closed") break;
       try {
         await tick(ctx);
@@ -179,7 +183,11 @@ export async function serve(env) {
         });
         // An uncertain finish fences future claims. Keep the reporting path alive.
       }
-      if (stopping || windowAt(cfg.start, Date.now()).mode === "closed") break;
+      if (
+        stopping ||
+        windowAt(cfg.start, Date.now(), cfg.continuous).mode === "closed"
+      )
+        break;
       // Coalesce simultaneous wakes, and protect the API if many opaque notifications arrive.
       await new Promise((resolve) => {
         const timer = setTimeout(done, pending ? 2000 : wait);
@@ -206,7 +214,11 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  if (process.env.WORK_CENTER_PILOT !== "three-night-pilot")
+  if (
+    !["continuous-v1", "three-night-pilot"].includes(
+      process.env.WORK_CENTER_PILOT,
+    )
+  )
     console.log("Work Center disabled");
   else
     serve(process.env).catch(() => {

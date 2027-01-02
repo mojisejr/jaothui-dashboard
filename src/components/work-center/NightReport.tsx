@@ -200,7 +200,7 @@ export function NightDigest({ feed }: { feed: Feed }) {
             )}
           </p>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-zinc-200">
-            <span>คืนที่ {report.day}/3</span>
+            <span>คืนที่ {report.day}</span>
             {!!report.checked && (
               <span
                 className={
