@@ -1,5 +1,6 @@
 import { permitted, evidenceFor } from "./night.mjs";
-import { promote, releaseCandidate } from "./promote.mjs";
+import { promote } from "./promote.mjs";
+import { classify } from "./eligibility.mjs";
 import { repairEventLinks } from "./review-deps.mjs";
 // Ticket text and model output are data, never shell commands or repository selectors.
 import { createRequire } from "node:module";
@@ -368,6 +369,53 @@ async function exists(api, t) {
     throw Error("unknown history");
   return refs.some((r) => r.ref === "refs/heads/" + t.branch) || prs.length > 0;
 }
+// A ticket cannot supply a release tier. Bind privilege to this invocation's
+// validated job, files and tests, and consume the authorization only once.
+const grants = new WeakMap();
+export async function authorizeRelease({
+  job,
+  scope,
+  files,
+  changes,
+  ts,
+  reporting,
+  config,
+  plan,
+  base,
+  checks,
+  visible,
+  save,
+}) {
+  if (
+    config?.mode !== "green-blue-v1" ||
+    !config.io ||
+    !reporting?.watch ||
+    !reporting?.progress ||
+    !(reporting.timeLeft?.() >= 420000)
+  )
+    return;
+  const tier = classify(job, files, changes, ts, scope);
+  if (!tier) return;
+  const approved =
+    tier === "green" ||
+    (await reporting.reviewBlue?.({
+      base,
+      edits: plan.edits,
+      checks,
+      context: visible,
+    })) === true;
+  save("release-policy", { id: job.id, tier, approved, base });
+  if (!approved || reporting.timeLeft() < 420000) return;
+  const promotion = { ...reporting, tier, io: config.io };
+  grants.set(promotion, {
+    job,
+    scope,
+    base,
+    changes: JSON.stringify(changes),
+    checks: JSON.stringify(checks),
+  });
+  return Object.freeze(promotion);
+}
 export async function submitReview({
   job,
   target: t,
@@ -381,11 +429,23 @@ export async function submitReview({
   scope,
 }) {
   const expected = destination(job, scope);
+  if (promotion) {
+    const permit = grants.get(promotion);
+    grants.delete(promotion);
+    if (
+      !permit ||
+      permit.job !== job ||
+      permit.scope !== scope ||
+      permit.base !== base ||
+      permit.changes !== JSON.stringify(changes) ||
+      permit.checks !== JSON.stringify(checks)
+    )
+      throw Error("invalid promotion");
+  }
   if (
     !expected ||
     (scope &&
-      (promotion ||
-        !permitted(scope, job) ||
+      (!permitted(scope, job) ||
         changes.some((c) => !scope.paths.includes(c.path)))) ||
     Object.keys(expected).some((k) => t[k] !== expected[k]) ||
     !checks.length ||
@@ -442,11 +502,15 @@ export async function submitReview({
         .join(", ")
         .slice(0, 130),
     body: [
-      "งาน " + code + " รอเจ้าของรีวิว",
+      "งาน " +
+        code +
+        (promotion
+          ? " · ตรวจเพื่อปล่อยอัตโนมัติ " + promotion.tier
+          : " รอเจ้าของรีวิว"),
       ...(scope
         ? [
             "ตรวจพบระหว่างกะกลางคืน • " + scope.label,
-            "ตรวจรายละเอียดและเหตุผลใน Dashboard ก่อนรวม",
+            "ตรวจรายละเอียดและเหตุผลใน Dashboard",
           ]
         : []),
       "",
@@ -455,7 +519,9 @@ export async function submitReview({
       "ทดสอบผ่านในสำเนาแยก",
       ...checks.map((name) => "- `" + name + "`"),
       "",
-      "ตรวจเทียบรายละเอียดใน Dashboard ก่อนรวมโค้ด",
+      promotion
+        ? "ระบบจะตรวจ PR และ Production เพิ่มก่อนยืนยันผล"
+        : "ตรวจเทียบรายละเอียดใน Dashboard ก่อนรวมโค้ด",
     ].join("\n"),
     head: t.branch,
     base: t.base,
@@ -485,6 +551,9 @@ export async function submitReview({
       save,
       progress: promotion.progress,
       watch: promotion.watch,
+      tier: promotion.tier,
+      io: promotion.io,
+      timeLeft: promotion.timeLeft,
     });
   return {
     state: "paused",
@@ -645,13 +714,20 @@ export async function prepare(
           )
             throw Error("changed during tests");
         }
-        const promotion =
-          !scope &&
-          allowPromotion &&
-          reporting &&
-          releaseCandidate(job, files, changes, ts)
-            ? reporting
-            : undefined;
+        const promotion = await authorizeRelease({
+          job,
+          scope,
+          files,
+          changes,
+          ts,
+          reporting,
+          config: allowPromotion,
+          plan,
+          base,
+          checks,
+          visible,
+          save,
+        });
         return submitReview({
           scope,
           promotion,

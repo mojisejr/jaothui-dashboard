@@ -99,21 +99,25 @@ plutil -lint scripts/work-center/com.jaothui.pilot.plist.example
 งานเดี่ยวเข้าคิวได้ทันที รอบตรวจปกติทุก 60 วินาทีเมื่อ Mac ตื่นและออนไลน์ งานด่วนมาก่อนงานทั่วไปในคิวที่ว่าง ห้ามแทรกงานที่กำลังถือ lease ตัวเดียวกัน ตัวตรวจโควตารายสัปดาห์ทำงานตามเดิม
 เมื่อมีแพตช์ให้ตรวจ ตัวทำงานส่งสถานะ testing ก่อนรันทดสอบแยก สถานะต่อมาติดตาม PR และหน้า Files changed ของโครงการนั้นเท่านั้น การ์ดก่อนเปิด PR บอกว่ายังไม่มี PR ตัวส่งแก้การ์ดเดิมจากเลขข้อความที่ส่งสำเร็จแล้ว ถ้าส่งลิงก์ย้อนหลังไม่สำเร็จจะเก็บไว้ใน links.json เพื่อทำต่อ ห้ามโพสต์ข้อความใหม่ชดเชย
 
-### การรวมโค้ดที่ผ่านเกณฑ์
-ตั้ง WORK_CENTER_PROMOTE=verified-typos-v1 ในตัวทำงานที่เปิดโหมดรายสัปดาห์และการสร้าง PR เท่านั้น ปิดได้ด้วยการถอดค่านี้และเริ่มตัวทำงานใหม่หลังงานจบ ห้ามตั้งผ่านช่องข้อมูลของใบงาน
-- สิทธิ์นี้ครอบคลุม Dashboard, Web และ Event เฉพาะข้อความ JSX ที่แก้คำสะกดตามรายการใน promote.mjs หนึ่งจุด ไฟล์เดียว ห้ามเปลี่ยนตรรกะ ฟอร์ม ลิงก์หรือสิทธิ์ ทุกงานยังต้องผ่านชุดตรวจของโครงการ งานด่วนเพียงขึ้นก่อน
-- ตัวทำงานตรวจว่า staging และ main มีเนื้อหาเดียวกันก่อนเริ่ม ตรวจ head และ base ของ PR, CI, Vercel และ tree ที่ผ่านการทดสอบก่อนและหลังรวมแต่ละขั้น หากยืนยันไม่ได้ให้หยุดและส่งลิงก์เดิม ห้ามยิงคำสั่งรวมซ้ำหลัง timeout
-- ส่งสถานะเสร็จเมื่อ Vercel รายงาน Production สำเร็จตรง commit และหน้าเว็บหลักตอบได้ ตรวจหน้าเฉพาะจุดเพิ่มเติมเมื่อมีการเปลี่ยนพฤติกรรม
-- ใช้เลข PR ใน checkpoint และ merge-intent ใน journal ตรวจสอบกรณีค้าง หากต้องย้อนให้เปิด revert PR ที่แยกการเปลี่ยนแปลงนั้นเท่านั้น
-- ห้ามเผยแพร่ Mobile ขึ้นร้านค้าอัตโนมัติ กรณีที่ต้องใช้สิทธิ์จริงหรือยังขาดข้อมูลในการแก้ ให้หยุดพร้อมคำถามที่ชัดเจน ห้ามเดาข้อมูลหรือเขียนฐานจริงเพื่อทดสอบ
+### การปล่อย Green และ Blue
 
-### Nightly inspections during the three-night pilot
+นโยบายนี้ใช้แทนการปล่อยเฉพาะคำผิดเดิม เปิดด้วย WORK_CENTER_PROMOTE=green-blue-v1 บนตัวทำงานแบบ continuous-v1, weekly-reserve และตัวสร้าง PR เดิม (WORK_CENTER_REVIEW=pull-request-only) ตั้ง WORK_CENTER_VERCEL เป็นพาธเต็มของ Vercel CLI ในพื้นที่ส่วนตัวของ worker รุ่นที่ทดสอบคือ 69.12.0 ใช้บัญชีที่มีสิทธิ์ในทีมเดิม ห้ามใส่โทเค็นในใบงานหรือในโค้ด ปิดการปล่อยโดยถอด WORK_CENTER_PROMOTE แล้วเริ่มตัวทำงานใหม่ขณะว่าง
+
+- ทั้งงานจากทีม เจ้าของ และการตรวจตามตารางที่ยืนยันสิทธิ์กับไฟล์ได้ ใช้กฎเดียวกันผ่าน eligibility.mjs ตรวจ AST ก่อนและหลัง แก้ JSX หนึ่งจุดในหนึ่งไฟล์ของ Dashboard, Web หรือ Event เท่านั้น งานด่วนยังผ่านเกณฑ์เดียวกัน
+- Green แก้คำสะกดหรือคำเทียบเท่าในรายการ ปรับระยะหนึ่งขั้นหรือสีตามคู่ที่อนุญาต Blue แก้ข้อความรอและข้อมูลว่าง การตัดบรรทัด หรือแสดงภาพเต็มกรอบ ผู้ตรวจ Blue แยกเซสชันอ่านเฉพาะเอกสารตรวจที่ผูกกับโค้ดและการทดสอบ ใช้เพิ่มได้หนึ่งครั้ง หากไม่ผ่านให้รอรีวิว PR หากเสียสิทธิ์ตรวจงานหรืออ่านโควตาไม่ได้ให้หยุด
+- งานนอกเกณฑ์ รวมทั้ง Mobile, การเปลี่ยนพฤติกรรม, ข้อมูล และธุรกรรม ต้องผ่านเจ้าของก่อนเผยแพร่ ไม่มีคำสั่งในใบงานหรือผลโมเดลที่ตั้งระดับให้ตัวเองได้
+- ก่อนรวมตรวจ staging และ main ตรงกัน ตรวจ CI, Vercel, PR, tree และรุ่นจริง ตรวจซ้ำก่อนรวม main หลังปล่อยตรวจหน้าเว็บที่กำหนดใน release-health.mjs รวมถึงหมายเลขรุ่นของไฟล์ JavaScript ต้องผ่านสองครั้งติดกัน การตรวจนี้ไม่รับรองหน้าตาหรือการทำงานหลังล็อกอิน
+- ย้อนด้วย Vercel เฉพาะเมื่อรุ่นก่อนผ่านการตรวจสดก่อนรวม รุ่นใหม่มีหน้าเว็บหรือไฟล์ที่ตอบ 404 หรือ 500 ซ้ำตรงกันสามครั้ง มีหน้าอื่นของรุ่นนั้นทำงาน และ SHA, โครงการ, โดเมน, ลำดับรุ่นยังตรงกัน ถ้ามี 429, หมดเวลา, redirect, สิทธิ์ไม่พอ, เสียทุกหน้า หรือมีใครปล่อยแทรก ให้งดสั่งย้อน ตรวจผลหลังย้อน ห้ามส่งซ้ำเมื่อยังยืนยันไม่ได้
+- ตัวทำงานบันทึก releaseHolds แยกตามระบบก่อนรวม main และปลดเองเมื่อยืนยัน Production รุ่นใหม่สำเร็จเท่านั้น หากย้อนแล้วหรือมีข้อกังขา ระบบที่เหลือยังรับงานต่อได้ ตรวจ journal, PR, main, โดเมนและรุ่นที่ออนไลน์จริง รวม revert หรือ fix ผ่าน PR แล้ว promote รุ่นที่ถูกต้องเพื่อคืน auto-assignment ของ Vercel ก่อนให้ผู้ดูแลปลดเฉพาะ hold ที่ตรวจแล้วขณะ worker หยุด เก็บหลักฐานรุ่นเดิมทุกครั้ง ห้ามแก้ journal หรือส่ง rollback ซ้ำ
+- ฟังก์ชันจำลอง releaseAllowed ใน rehearse.mjs เป็นบันทึกการซ้อมเดิม สิทธิ์ใช้งานจริงมาจาก worker, review, eligibility และ promote
+
+### Nightly inspections
 
 Enable WORK_CENTER_NIGHT=quality-v1 only on the trusted pilot host, alongside WORK_CENTER_BASELINE=1, the Oracle-only intake credential, weekly-reserve and pull-request-only. Restart the idle worker with its existing state and start date. Remove only the night flag and restart while idle to return to the previous diagnostic routine. Keep the Mac awake, signed in and online.
 
 - The Business queue gets first claim, then owner work. When idle the worker checks five public endpoints once using anonymous GETs. It retains only the result and timing. This does not test logged-in workflows.
-- From 00:03, 00:38, 01:13 and 01:48 Bangkok time, schedule at most one inspection per slot. Late rounds are at least ten minutes apart. No new inspection after 02:15. No fourth night. Check quota before accepting work and before AI use. At or below 50% weekly remaining, stop both AI lanes. Unknown meter readings do not grant access.
-- The journal binds each returned Oracle ticket ID to its scheduled scope. Only its first unmodified claim may inspect the two named UI files in a clean checkout. One model call per inspection. Record the revision and evidence. Accept a clean finding without a patch. Require overlap checks, edit policy and project tests for a PR. No automatic deployment for self-initiated changes. Review uncertain outcomes in the original ticket and GitHub before continuing.
+- From 00:03, 00:38, 01:13 and 01:48 Bangkok time, schedule at most one inspection per slot. Late rounds are at least ten minutes apart. No new inspection after 02:15. Continuous mode rotates the scope every three nights. Check quota before accepting work and before AI use. At or below 50% weekly remaining, stop both AI lanes. Unknown meter readings do not grant access.
+- The journal binds each returned Oracle ticket ID to its scheduled scope. Only its first unmodified claim may inspect the two named UI files in a clean checkout. One author call per inspection plus at most one separate Blue review for an eligible patch. Record the revision and evidence. Accept a clean finding without a patch. Require overlap checks, edit policy and project tests for a PR. Automatic deployment requires the Green or Blue policy above. Review uncertain outcomes in the original ticket and GitHub before continuing.
 - At 02:40 publish one owner report on /dashboard#night-report and mirror counts and trusted PR links to Discord. Check the journal for delivery before resending anything. No staff access to private reports.
 
 ### โหมดต่อเนื่องสำหรับ Business และ Night
@@ -123,4 +127,4 @@ Enable WORK_CENTER_NIGHT=quality-v1 only on the trusted pilot host, alongside WO
 - วันทำงานเริ่มเที่ยงคืนกรุงเทพฯ รับงานกะกลางคืนถึงก่อน 02.30 น. รายงานตั้งแต่ 02.40 น. เปิดรับงาน Business ต่อเวลา 03.00 น. งาน Business มีสิทธิ์ก่อนในช่วงกะกลางคืน
 - หมุนหัวข้อตรวจทุกสามคืน ใช้รหัสเฉพาะวันที่และรอบ เก็บประวัติใน journal และ Dashboard ตัวทำงานเก็บสถานะล่าสุดไว้ประมาณสองสัปดาห์
 - เมื่อเหลือไม่เกิน 50% ให้หยุดทั้งสองคิว รอข้อมูลใหม่ที่ยืนยันว่าเริ่มรอบสัปดาห์ใหม่และมีงบพอ หากตรวจไม่ได้ให้งดทำงาน หากยืนยันผลเดิมไม่ได้ต้องตรวจรายการเดิมก่อนเสมอ
-- เงื่อนไขปล่อยงานเหมือนเดิม ให้หยุดตัวทำงานและปิด dispatch หากต้องพักทั้งสองทีม การปิดโหมดต่อเนื่องทั้งสองฝั่งคืนข้อจำกัดสามคืนเดิมโดยไม่เปลี่ยนวันเริ่ม
+- ใช้เกณฑ์ปล่อยงาน Green และ Blue ด้านบน ให้หยุดตัวทำงานและปิด dispatch หากต้องพักทั้งสองทีม การปิดโหมดต่อเนื่องทั้งสองฝั่งคืนข้อจำกัดสามคืนเดิมโดยไม่เปลี่ยนวันเริ่ม

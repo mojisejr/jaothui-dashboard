@@ -57,6 +57,13 @@ const phases = {
   resume: ["🔵", "กลับเข้าคิวแล้ว", blue, "รอทีมทำต่อ"],
   prioritize: ["🟠", "เลื่อนคิวขึ้นแล้ว", gold, "รอทีมเริ่มงาน"],
   pause: ["⏸️", "พักงานแล้ว", gray, "ดูงานที่พักไว้"],
+  restored: ["↩️", "ย้อนรุ่นและตรวจผ่านแล้ว", gold, "ตรวจ main ก่อนปล่อยต่อ"],
+  uncertain: [
+    "🔴",
+    "ยังยืนยันการย้อนรุ่นไม่ได้",
+    red,
+    "ตรวจ Vercel ก่อน ห้ามสั่งซ้ำ",
+  ],
   review: ["🟠", "รอคุณนนท์รีวิว", gold, "เปิด PR"],
 };
 const board = "https://dboard.jaothui.com/dashboard/jobs";
@@ -76,6 +83,7 @@ export function jobCard({
   urgent,
   topic,
   review: needsReview = true,
+  rollback,
   historical = false,
 }) {
   if (!Number.isSafeInteger(job) || job < 1 || !Object.hasOwn(systems, system))
@@ -85,8 +93,10 @@ export function jobCard({
     pr > 0 &&
     pr <= 999999999 &&
     Object.hasOwn(repos, system);
-  const review = kind === "paused" && needsReview && linked;
-  const phase = review ? "review" : kind;
+  const review = kind === "paused" && !rollback && needsReview && linked;
+  const recovery =
+    kind === "paused" && ["restored", "uncertain"].includes(rollback);
+  const phase = recovery ? rollback : review ? "review" : kind;
   const [icon, label, color, next] = Object.hasOwn(phases, phase)
     ? phases[phase]
     : ["🔵", "อัปเดตสถานะ", blue, "ดูรายละเอียด"];

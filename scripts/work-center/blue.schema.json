@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "binding"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["approve", "deny"] },
+    "binding": { "type": "string" }
+  }
+}
